@@ -99,6 +99,9 @@ async function createSandbox(s: Session, image: string, args: SandboxCreateOptio
   }
 }
 
+/** A file's text, whole: one that is not UTF-8 is refused, and a byte order mark is kept. */
+const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+
 /** A computesdk path as a virtx one: relative to the root, which is the commands' cwd. */
 function rootPath(path: string): string {
   return path.replace(/^\/+/, '');
@@ -228,12 +231,19 @@ export const virtx = defineProvider<VirtxInstance, VirtxConfig>({
 
       filesystem: {
         readFile: async (instance: VirtxInstance, path: string): Promise<string> =>
-          instance.sandbox.readText(rootPath(path)),
+          utf8.decode(await instance.sandbox.readFile(rootPath(path))),
         writeFile: async (instance: VirtxInstance, path: string, content: string): Promise<void> => {
           const p = rootPath(path);
-          const parent = p.includes('/') ? p.slice(0, p.lastIndexOf('/')) : '';
-          if (parent) await instance.sandbox.createDirAll(parent);
-          await instance.sandbox.writeFile(p, content);
+          const bytes = Buffer.from(content);
+          try {
+            await instance.sandbox.writeFile(p, bytes);
+          } catch (error) {
+            // Refused `409` where its directory is missing: made only then, as most writes find it.
+            const parent = p.includes('/') ? p.slice(0, p.lastIndexOf('/')) : '';
+            if (!parent || !(error instanceof VirtxError) || error.status !== 409) throw error;
+            await instance.sandbox.createDirAll(parent);
+            await instance.sandbox.writeFile(p, bytes);
+          }
         },
         mkdir: async (instance: VirtxInstance, path: string): Promise<void> =>
           instance.sandbox.createDirAll(rootPath(path)),
