@@ -1,5 +1,88 @@
 # @computesdk/uno
 
+## 0.1.27
+
+### Patch Changes
+
+- computesdk@4.1.37
+- @computesdk/provider@2.1.43
+
+## 0.1.26
+
+### Patch Changes
+
+- Updated dependencies [9ba7047]
+  - computesdk@4.1.36
+  - @computesdk/provider@2.1.42
+
+## 0.1.25
+
+### Patch Changes
+
+- Updated dependencies [6bbe60d]
+  - computesdk@4.1.35
+  - @computesdk/provider@2.1.41
+
+## 0.1.24
+
+### Patch Changes
+
+- Updated dependencies [30b0f74]
+  - computesdk@4.1.34
+  - @computesdk/provider@2.1.40
+
+## 0.1.23
+
+### Patch Changes
+
+- c8e9e52: Volumes: `volume.create/get/list/delete` and `create({ volumes })` mount a persistent ext4 disk that outlives the machine.
+
+## 0.1.22
+
+### Patch Changes
+
+- 4319ef7: Expand standard `RegionClass` values to global areas (`us`, `ca`, `eu`, `ap`, `sa`, `me`, `af` umbrellas and sub-areas), scope `regionIdsFor()` strictly to each umbrella's own sub-areas, add `catalog()` to `RegionManager` / `RegionResolver` for config-independent region discovery on `per-account` providers, and update provider adapters with verified global regions and `catalog()` declarations.
+- Updated dependencies [4319ef7]
+  - computesdk@4.1.33
+  - @computesdk/provider@2.1.39
+
+## 0.1.21
+
+### Patch Changes
+
+- c0cfb8f: Report each provider's published disk in `sizing.resolved.diskMiB`: CodeSandbox 20 GB per VM, Promigence's per-tier disk, Boat's per-type disk, Agent37's default disk per shape, Daytona's 3 GiB default where no disk is requested, Luxor's 5 GiB default root disk, and Uno's configured default disk for xs, 2xl and 3xl.
+
+## 0.1.20
+
+### Patch Changes
+
+- Updated dependencies [47a8b0a]
+  - computesdk@4.1.32
+  - @computesdk/provider@2.1.38
+
+## 0.1.19
+
+### Patch Changes
+
+- computesdk@4.1.31
+- @computesdk/provider@2.1.37
+
+## 0.1.18
+
+### Patch Changes
+
+- Updated dependencies [a0cef93]
+  - computesdk@4.1.30
+  - @computesdk/provider@2.1.36
+
+## 0.1.17
+
+### Patch Changes
+
+- Updated dependencies [1458aba]
+  - computesdk@4.1.29
+  - @computesdk/provider@2.1.35
+
 ## 0.1.16
 
 ### Patch Changes

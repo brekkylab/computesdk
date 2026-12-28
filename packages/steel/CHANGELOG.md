@@ -1,5 +1,75 @@
 # @computesdk/steel
 
+## 0.2.45
+
+### Patch Changes
+
+- computesdk@4.1.37
+- @computesdk/provider@2.1.43
+
+## 0.2.44
+
+### Patch Changes
+
+- Updated dependencies [9ba7047]
+  - computesdk@4.1.36
+  - @computesdk/provider@2.1.42
+
+## 0.2.43
+
+### Patch Changes
+
+- Updated dependencies [6bbe60d]
+  - computesdk@4.1.35
+  - @computesdk/provider@2.1.41
+
+## 0.2.42
+
+### Patch Changes
+
+- Updated dependencies [30b0f74]
+  - computesdk@4.1.34
+  - @computesdk/provider@2.1.40
+
+## 0.2.41
+
+### Patch Changes
+
+- Updated dependencies [4319ef7]
+  - computesdk@4.1.33
+  - @computesdk/provider@2.1.39
+
+## 0.2.40
+
+### Patch Changes
+
+- Updated dependencies [47a8b0a]
+  - computesdk@4.1.32
+  - @computesdk/provider@2.1.38
+
+## 0.2.39
+
+### Patch Changes
+
+- computesdk@4.1.31
+- @computesdk/provider@2.1.37
+
+## 0.2.38
+
+### Patch Changes
+
+- Updated dependencies [a0cef93]
+  - computesdk@4.1.30
+  - @computesdk/provider@2.1.36
+
+## 0.2.37
+
+### Patch Changes
+
+- Updated dependencies [1458aba]
+  - computesdk@4.1.29
+  - @computesdk/provider@2.1.35
+
 ## 0.2.36
 
 ### Patch Changes

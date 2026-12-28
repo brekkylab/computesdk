@@ -11,20 +11,14 @@
 import { randomUUID } from 'node:crypto';
 import { posix } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
-import { defineProvider, escapeShellArg, InstanceSizeError } from '@computesdk/provider';
+import { defineProvider, escapeShellArg } from '@computesdk/provider';
+import { agent37Lifetime, agent37CommandLimit, agent37Regions, agent37Sizes, megabytesToGb } from './metadata';
+import type { Agent37Config } from './metadata';
+
+export { agent37Metadata } from './metadata';
+export type { Agent37Config } from './metadata';
 
 import type { CommandResult, CreateInstanceOptions, FileEntry, InstanceInfo, RunCommandOptions } from '@computesdk/provider';
-
-export interface Agent37Config {
-  /** Agent37 API key - if not provided, will fallback to AGENT37_API_KEY environment variable */
-  apiKey?: string;
-  /** API base URL - if not provided, will fallback to AGENT37_BASE_URL, then https://api.agent37.com */
-  baseUrl?: string;
-  /** Exec base URL - if not provided, will fallback to AGENT37_EXEC_URL, then https://sandbox.agent37.app */
-  execUrl?: string;
-  /** Run commands as root (default true). Set false to run as the image's default user. */
-  runAsRoot?: boolean;
-}
 
 /** An instance as the Agent37 API returns it. */
 export interface Agent37InstanceData {
@@ -99,12 +93,27 @@ async function request<T>(
   return { status: res.status, data: (text ? JSON.parse(text) : null) as T };
 }
 
-function toSandbox(auth: { apiKey: string; baseUrl: string; execUrl: string; runAsRoot: boolean }, data: Agent37InstanceData): Agent37Sandbox {
-  return { id: data.id, data, ...auth };
+type PublicPortEntry = { port: number; url: string };
+
+/** POST /v1/instances/{id}/public-ports, or the port's existing entry when it already has one (409 public_port_exists). */
+async function publicPort(sandbox: Agent37Sandbox, port: number, label?: string): Promise<{ data: { url: string } | null }> {
+  const path = `/v1/instances/${encodeURIComponent(sandbox.id)}/public-ports`;
+  try {
+    return await request<{ url: string }>(sandbox, 'POST', path, { port, ...(label !== undefined ? { label } : {}) });
+  } catch (error) {
+    if (!(error instanceof Error && error.message.startsWith('Agent37 API error (409)') && error.message.includes('public_port_exists'))) throw error;
+    const { data } = await request<PublicPortEntry[] | { data?: PublicPortEntry[]; public_ports?: PublicPortEntry[] }>(sandbox, 'GET', path).catch(() => {
+      throw error;
+    });
+    const entries = Array.isArray(data) ? data : (data?.data ?? data?.public_ports ?? []);
+    const existing = entries.find((entry) => entry.port === port);
+    if (!existing) throw error;
+    return { data: existing };
+  }
 }
 
-function megabytesToGb(mb: unknown): number | undefined {
-  return typeof mb === 'number' && mb > 0 ? Math.ceil(mb / 1024) : undefined;
+function toSandbox(auth: { apiKey: string; baseUrl: string; execUrl: string; runAsRoot: boolean }, data: Agent37InstanceData): Agent37Sandbox {
+  return { id: data.id, data, ...auth };
 }
 
 /** Maps ComputeSDK's create options onto the body of POST /v1/instances. */
@@ -174,37 +183,14 @@ async function mustSucceed(run: FsRunCommand, sandbox: Agent37Sandbox, command: 
   return result;
 }
 
-// Agent37 offers four create shapes (vCPU / GB RAM): 2/4, 4/8, 4/16 and 4/32. 4 vCPU is the ceiling on
-// every type, and a request for more cores is quietly capped, so only exact shapes are claimed.
-// https://www.agent37.com/docs/agents-api/instance-sizing
-const SHAPES = new Set(['2/4096', '4/8192', '4/16384', '4/32768']);
-const NATIVE_SIZE_FIELDS = ['cpu', 'vcpus', 'cpus', 'memory', 'memoryMiB', 'memoryMb', 'memMiB'] as const;
-
 export const agent37 = defineProvider<Agent37Sandbox, Agent37Config>({
   name: 'agent37',
-  // Agent37's US region is `us`, with no area within it.
-  regions: {
-    support: () => ({ placement: 'selectable', regions: { us: ['us'] } }),
-    nativeOptions: region => ({ region }),
-  },
-  sizes: (_config, profile, options) => {
-    if (NATIVE_SIZE_FIELDS.some((field) => options?.[field] !== undefined)) {
-      throw new InstanceSizeError('conflict', 'cannot combine sizeClass with native Agent37 cpu/memory fields');
-    }
-    const type = options?.type ?? 'default';
-    if (type !== 'default' && type !== 'performance' && type !== 'vm') {
-      return { status: 'unknown', reason: `Agent37 shapes are published for the default, performance and vm types, not ${JSON.stringify(type)}.` };
-    }
-    if (!SHAPES.has(`${profile.vcpus}/${profile.memoryMiB}`)) {
-      return {
-        status: 'unsupported',
-        reason: `Agent37 has no ${profile.vcpus} vCPU / ${profile.memoryMiB / 1024} GB shape; it offers 2/4, 4/8, 4/16 and 4/32 (4 vCPU ceiling).`,
-      };
-    }
-    return { status: 'supported', nativeOptions: { cpu: profile.vcpus, memoryMiB: profile.memoryMiB } };
-  },
+  regions: agent37Regions,
+  sizes: agent37Sizes,
   methods: {
     instances: {
+      lifetime: agent37Lifetime,
+      commandLimit: agent37CommandLimit,
       create: async (config: Agent37Config, options?: CreateInstanceOptions) => {
         const auth = resolveConfig(config);
         const { data } = await request<Agent37InstanceData>(auth, 'POST', '/v1/instances', createBody(options));
@@ -259,14 +245,10 @@ export const agent37 = defineProvider<Agent37Sandbox, Agent37Config>({
       // With `public: true` returns a permanent, unauthenticated public-port URL
       // instead (https://www.agent37.com/docs/agents-api/public-ports); the app
       // behind the port then carries all of the auth.
+      // A port has one public URL: asking again returns the one it already has.
       getUrl: async (sandbox: Agent37Sandbox, options: { port: number; protocol?: string; public?: boolean; label?: string }): Promise<string> => {
         const { data } = options.public
-          ? await request<{ url: string }>(
-              sandbox,
-              'POST',
-              `/v1/instances/${encodeURIComponent(sandbox.id)}/public-ports`,
-              { port: options.port, ...(options.label !== undefined ? { label: options.label } : {}) },
-            )
+          ? await publicPort(sandbox, options.port, options.label)
           : await request<{ url: string }>(
               sandbox,
               'POST',

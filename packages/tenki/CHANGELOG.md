@@ -1,5 +1,173 @@
 # @computesdk/tenki
 
+## 0.1.48
+
+### Patch Changes
+
+- 96b37b4: Bump provider SDKs to their latest npm releases:
+
+  - @computesdk/aws: `@aws-sdk/client-bedrock-agentcore` 3.1189.0 -> 3.1190.0
+  - @computesdk/aws: `@aws-sdk/client-ec2` 3.1189.0 -> 3.1190.0
+  - @computesdk/aws: `@aws-sdk/client-s3` 3.1189.0 -> 3.1190.0
+  - @computesdk/aws: `@aws-sdk/client-ssm` 3.1189.0 -> 3.1190.0
+  - @computesdk/bead: `e2b` ^2.64.0 -> ^2.68.0
+  - @computesdk/groundbox: `@groundbox/sdk` ^0.6.22 -> ^0.6.33
+  - @computesdk/inis: `ws` ^8.18.1 -> ^8.23.2
+  - @computesdk/lightning: `@lightningai/sdk` ^2026.12.10 -> ^2026.12.14
+  - @computesdk/railway: `railway` ^3.22.1 -> ^3.23.1
+  - @computesdk/render: `@renderinc/sdk` ^1.15.0 -> ^1.16.0
+  - @computesdk/runtime: `withruntime` ^1.19.1 -> ^1.21.1
+  - @computesdk/tangle: `@tangle-network/sandbox` 1.0.1064 -> 1.0.1102
+  - @computesdk/tenki: `@luxorai/sandbox` ^1.12.1 -> ^1.12.2
+
+## 0.1.47
+
+### Patch Changes
+
+- computesdk@4.1.37
+- @computesdk/provider@2.1.43
+
+## 0.1.46
+
+### Patch Changes
+
+- Updated dependencies [9ba7047]
+  - computesdk@4.1.36
+  - @computesdk/provider@2.1.42
+
+## 0.1.45
+
+### Patch Changes
+
+- 6bbe60d: Luxor (Tenki) instances declare their 30-minute default lifetime and support `extendLifetime(ms)` through `session.extend`, adding only the time needed to reach now + ms in steps of at most 24 hours.
+- Updated dependencies [6bbe60d]
+  - computesdk@4.1.35
+  - @computesdk/provider@2.1.41
+
+## 0.1.44
+
+### Patch Changes
+
+- 2244a31: Bump provider SDKs to their latest npm releases:
+
+  - @computesdk/freestyle: `freestyle` ^0.2.25 -> ^0.2.26
+  - @computesdk/railway: `railway` ^3.22.0 -> ^3.22.1
+  - @computesdk/runtime: `withruntime` ^1.17.0 -> ^1.19.1
+  - @computesdk/tangle: `@tangle-network/sandbox` 1.0.1043 -> 1.0.1064
+  - @computesdk/tenki: `@luxorai/sandbox` ^1.12.0 -> ^1.12.1
+
+- Updated dependencies [30b0f74]
+  - computesdk@4.1.34
+  - @computesdk/provider@2.1.40
+
+## 0.1.43
+
+### Patch Changes
+
+- Updated dependencies [4319ef7]
+  - computesdk@4.1.33
+  - @computesdk/provider@2.1.39
+
+## 0.1.42
+
+### Patch Changes
+
+- 3b01f80: Add an opt-in `user` provider option (for example `luxor({ user: "root" })`) that runs commands and native file calls as that guest account. File calls then reach any path the account can, not only the workdir. Unset keeps today's behavior. Requires `@luxorai/sandbox` ^1.12.0.
+
+## 0.1.41
+
+### Patch Changes
+
+- 6329d59: Bump provider SDKs to their latest npm releases:
+
+  - @computesdk/aws: `@aws-sdk/client-bedrock-agentcore` 3.1186.0 -> 3.1187.0
+  - @computesdk/aws: `@aws-sdk/client-ec2` 3.1186.0 -> 3.1187.0
+  - @computesdk/aws: `@aws-sdk/client-s3` 3.1186.0 -> 3.1187.0
+  - @computesdk/aws: `@aws-sdk/client-ssm` 3.1186.0 -> 3.1187.0
+  - @computesdk/boat: `@boatdev/sdk` ^1.16.0 -> ^1.16.1
+  - @computesdk/daytona: `@daytona/sdk` ^2.9.0 -> ^2.10.0
+  - @computesdk/groundbox: `@groundbox/sdk` ^0.6.6 -> ^0.6.8
+  - @computesdk/r2: `@tigrisdata/storage` ^3.26.0 -> ^3.27.0
+  - @computesdk/render: `@renderinc/sdk` ^1.14.0 -> ^1.15.0
+  - @computesdk/runtime: `withruntime` ^1.4.0 -> ^1.6.0
+  - @computesdk/s3: `@tigrisdata/storage` ^3.26.0 -> ^3.27.0
+  - @computesdk/tenki: `@luxorai/sandbox` ^1.10.0 -> ^1.11.0
+  - @computesdk/tigris: `@tigrisdata/storage` ^3.26.0 -> ^3.27.0
+  - @computesdk/upstash: `@upstash/box` ^0.8.2 -> ^0.8.3
+
+- c0cfb8f: Report each provider's published disk in `sizing.resolved.diskMiB`: CodeSandbox 20 GB per VM, Promigence's per-tier disk, Boat's per-type disk, Agent37's default disk per shape, Daytona's 3 GiB default where no disk is requested, Luxor's 5 GiB default root disk, and Uno's configured default disk for xs, 2xl and 3xl.
+
+## 0.1.40
+
+### Patch Changes
+
+- Updated dependencies [47a8b0a]
+  - computesdk@4.1.32
+  - @computesdk/provider@2.1.38
+
+## 0.1.39
+
+### Patch Changes
+
+- cc29751: Bump provider SDKs to their latest npm releases:
+
+  - @computesdk/boat: `@boatdev/sdk` ^1.15.0 -> ^1.15.1
+  - @computesdk/gravixlayer: `gravixlayer` 0.1.59 -> 0.1.62
+  - @computesdk/tangle: `@tangle-network/sandbox` 1.0.900 -> 1.0.941
+  - @computesdk/tenki: `@luxorai/sandbox` ^1.9.1 -> ^1.10.0
+  - computesdk@4.1.31
+  - @computesdk/provider@2.1.37
+
+## 0.1.38
+
+### Patch Changes
+
+- 82c36a8: Bump provider SDKs to their latest npm releases:
+
+  - @computesdk/aws: `@aws-sdk/client-bedrock-agentcore` 3.1184.0 -> 3.1185.0
+  - @computesdk/aws: `@aws-sdk/client-ec2` 3.1184.0 -> 3.1185.0
+  - @computesdk/aws: `@aws-sdk/client-s3` 3.1184.0 -> 3.1185.0
+  - @computesdk/aws: `@aws-sdk/client-ssm` 3.1184.0 -> 3.1185.0
+  - @computesdk/aws: `@aws-sdk/types` 3.975.1 -> 3.975.2
+  - @computesdk/miosa: `@miosa/sdk` ^3.11.0 -> ^3.12.0
+  - @computesdk/tangle: `@tangle-network/sandbox` 1.0.840 -> 1.0.870
+  - @computesdk/tenki: `@luxorai/sandbox` ^1.9.0 -> ^1.9.1
+
+## 0.1.37
+
+### Patch Changes
+
+- Updated dependencies [a0cef93]
+  - computesdk@4.1.30
+  - @computesdk/provider@2.1.36
+
+## 0.1.36
+
+### Patch Changes
+
+- 655484d: Bump provider SDKs to their latest npm releases:
+
+  - @computesdk/aws: `@aws-sdk/client-bedrock-agentcore` 3.1181.0 -> 3.1184.0
+  - @computesdk/aws: `@aws-sdk/client-ec2` 3.1181.0 -> 3.1184.0
+  - @computesdk/aws: `@aws-sdk/client-s3` 3.1181.0 -> 3.1184.0
+  - @computesdk/aws: `@aws-sdk/client-ssm` 3.1181.0 -> 3.1184.0
+  - @computesdk/boat: `@boatdev/sdk` ^1.14.1 -> ^1.15.0
+  - @computesdk/browserbase: `@browserbasehq/sdk` ^2.29.0 -> ^2.30.0
+  - @computesdk/daytona: `@daytona/sdk` ^2.4.0 -> ^2.8.0
+  - @computesdk/gravixlayer: `gravixlayer` 0.1.57 -> 0.1.59
+  - @computesdk/lightning: `@lightningai/sdk` ^2026.11.20 -> ^2026.12.2
+  - @computesdk/miosa: `@miosa/sdk` ^3.9.0 -> ^3.11.0
+  - @computesdk/novita: `novita-sandbox` ^2.1.5 -> ^2.1.6
+  - @computesdk/promigence: `@promigence/sdk` 0.1.0-beta.26 -> 0.1.0-beta.27
+  - @computesdk/railway: `railway` ^3.19.1 -> ^3.20.3
+  - @computesdk/render: `@renderinc/sdk` ^1.11.0 -> ^1.13.0
+  - @computesdk/tangle: `@tangle-network/sandbox` 1.0.721 -> 1.0.840
+  - @computesdk/tenki: `@luxorai/sandbox` ^1.6.0 -> ^1.9.0
+
+- Updated dependencies [1458aba]
+  - computesdk@4.1.29
+  - @computesdk/provider@2.1.35
+
 ## 0.1.35
 
 ### Patch Changes

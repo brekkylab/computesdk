@@ -15,15 +15,41 @@
  * native files, preview URLs and snapshots are used only when it lists them.
  */
 
+import { cloudflareLifetime, cloudflareCommandLimit } from './metadata';
 import { defineProvider, InstanceSizeError } from '@computesdk/provider';
 import type {
-  InstanceSizeClass,
   CommandResult,
   CreateInstanceOptions,
   FileEntry,
   RunCommandOptions,
   InstanceInfo,
 } from '@computesdk/provider';
+import {
+  cloudflareMetadata,
+  cloudflareSizes,
+  getSandboxApiKey,
+  isRemote,
+  NEEDS_START_READY,
+  START_READY_REASON,
+} from './metadata';
+import type {
+  CloudflareConfig,
+  CloudflareDirectExecOutput,
+  CloudflareDurableObjectId,
+  CloudflareSandboxBinding,
+  CloudflareSandboxOptions,
+  CloudflareSandboxStub,
+} from './metadata';
+
+export { cloudflareMetadata };
+export type {
+  CloudflareConfig,
+  CloudflareDirectExecOutput,
+  CloudflareDurableObjectId,
+  CloudflareSandboxBinding,
+  CloudflareSandboxOptions,
+  CloudflareSandboxStub,
+};
 
 const DEFAULT_EXEC_TIMEOUT_MS = 30_000;
 const MAX_EXEC_TIMEOUT_MS = 15 * 60_000;
@@ -37,61 +63,6 @@ const WRITE_EXEC_BYTES = WRITE_ARG_BYTES * WRITE_ARGS_PER_EXEC;
 const READ_CHUNK_BYTES = 4 * 1024 * 1024;
 const FILE_TRANSFER_CONCURRENCY = 4;
 
-export interface CloudflareDirectExecOutput {
-  stdout: ArrayBuffer;
-  stderr: ArrayBuffer;
-  exitCode: number;
-}
-
-/** Size and image of a new sandbox. The sandbox Worker uses its defaults for unset fields. */
-export interface CloudflareSandboxOptions {
-  /** vCPUs of a custom instance type. Set together with memoryMib and diskMb. */
-  vcpu?: number;
-  /** Memory of a custom instance type, in MiB. */
-  memoryMib?: number;
-  /** Disk of a custom instance type, in MB. */
-  diskMb?: number;
-  /** Name of an image declared by the sandbox Worker, for example `builder`. */
-  image?: string;
-  /** Snapshot to restore instead of an image. Bridge Worker only. */
-  snapshotId?: string;
-}
-
-export interface CloudflareSandboxStub {
-  start(options?: CloudflareSandboxOptions): Promise<void>;
-  exec(
-    argv: string[],
-    cwd: string | undefined,
-    timeoutMs: number
-  ): Promise<CloudflareDirectExecOutput>;
-  destroy(): Promise<void>;
-}
-
-export interface CloudflareDurableObjectId {
-  toString(): string;
-}
-
-export interface CloudflareSandboxBinding {
-  newUniqueId(): CloudflareDurableObjectId;
-  idFromString(id: string): CloudflareDurableObjectId;
-  get(id: CloudflareDurableObjectId): CloudflareSandboxStub;
-}
-
-export interface CloudflareConfig {
-  /** URL of the deployed bridge Worker (or Cloudflare sandbox demo Worker). */
-  sandboxUrl?: string;
-  /** API key that matches the Worker's SANDBOX_API_KEY secret. */
-  sandboxApiKey?: string;
-  /** @deprecated Use sandboxApiKey instead. */
-  sandboxSecret?: string;
-  /** Durable Object namespace of the Worker's Sandbox class. */
-  sandboxBinding?: CloudflareSandboxBinding;
-  /** Default execution timeout in milliseconds. */
-  timeout?: number;
-  /** Environment variables passed to every command. */
-  envVars?: Record<string, string>;
-}
-
 interface CloudflareSandbox {
   sandboxId: string;
   remote: boolean;
@@ -102,29 +73,20 @@ interface CloudflareSandbox {
   sandbox?: CloudflareSandboxStub;
 }
 
-function isRemote(config: CloudflareConfig): boolean {
-  return !!(config.sandboxUrl && getSandboxApiKey(config));
-}
-
-function getSandboxApiKey(config: CloudflareConfig): string | undefined {
-  return config.sandboxApiKey || config.sandboxSecret;
-}
-
 function isBridgeSandboxId(sandboxId: string): boolean {
   return /^[0-9a-f]{64}$/.test(sandboxId);
 }
 
+/**
+ * Cloudflare stops a command at 15 minutes whatever it is given, so a longer
+ * timeout (a job's whole deadline, say) is clamped to that ceiling rather
+ * than refused.
+ */
 function executionTimeout(timeoutMs: number): number {
-  if (
-    !Number.isFinite(timeoutMs) ||
-    timeoutMs <= 0 ||
-    timeoutMs > MAX_EXEC_TIMEOUT_MS
-  ) {
-    throw new RangeError(
-      `Execution timeout must be greater than 0 and no greater than ${MAX_EXEC_TIMEOUT_MS} milliseconds`
-    );
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+    throw new RangeError('Execution timeout must be greater than 0 milliseconds');
   }
-  return timeoutMs;
+  return Math.min(timeoutMs, MAX_EXEC_TIMEOUT_MS);
 }
 
 function directBinding(config: CloudflareConfig): CloudflareSandboxBinding {
@@ -168,7 +130,7 @@ interface BridgeTarget {
   sandboxApiKey?: string;
 }
 
-type BridgeFeature = 'files' | 'ports' | 'snapshots';
+type BridgeFeature = 'files' | 'ports' | 'snapshots' | 'start-ready';
 
 function bridgeUrl(target: BridgeTarget, path: string): string {
   const base = (target.sandboxUrl || '').replace(/\/$/, '');
@@ -660,52 +622,13 @@ function parseFindOutput(stdout: string): FileEntry[] {
   return entries;
 }
 
-// Cloudflare Containers custom instance types (durable_object scheduling,
-// which both the bridge and demo Workers use) take any vcpu/memoryMib/diskMb
-// up to the per-instance limit of 4 vCPU / 12 GiB / 20 GB, so xs-lg boot at
-// their exact CPU/RAM. Disk matches the platform's Cloudflare presets
-// (8192 / 12288 MB), with lg at the 20 GB (20000 MB) disk ceiling.
-const MAX_INSTANCE = { vcpus: 4, memoryMiB: 12 * 1024, diskMb: 20_000 };
-const SIZE_DISK_MB: Partial<Record<InstanceSizeClass, number>> = {
-  xs: 8192,
-  sm: 8192,
-  md: 12288,
-  lg: 20_000,
-};
-const NATIVE_SIZE_FIELDS = ['vcpu', 'memoryMib', 'diskMb'] as const;
-
-function mbToMiB(mb: number): number {
-  return Math.floor((mb * 1_000_000) / (1024 * 1024));
-}
-
 export const cloudflare = defineProvider<CloudflareSandbox, CloudflareConfig>({
   name: 'cloudflare',
-  sizes: (_config, profile, options) => {
-    const field = NATIVE_SIZE_FIELDS.find((key) => options?.[key] !== undefined);
-    if (field) {
-      throw new InstanceSizeError('conflict', `cannot combine sizeClass with Cloudflare ${field}`);
-    }
-    if (options?.sandboxId) {
-      return {
-        status: 'unsupported',
-        reason: 'Reconnecting with sandboxId keeps the instance type the container started with.',
-      };
-    }
-    const diskMb = SIZE_DISK_MB[profile.sizeClass];
-    if (diskMb === undefined || profile.vcpus > MAX_INSTANCE.vcpus || profile.memoryMiB > MAX_INSTANCE.memoryMiB) {
-      return {
-        status: 'unsupported',
-        reason: `Cloudflare Containers list at most ${MAX_INSTANCE.vcpus} vCPU / 12 GiB / 20 GB per instance (default account limit), not ${profile.vcpus} vCPU / ${profile.memoryMiB} MiB.`,
-      };
-    }
-    return {
-      status: 'supported',
-      nativeOptions: { vcpu: profile.vcpus, memoryMib: profile.memoryMiB, diskMb },
-      resolved: { vcpus: profile.vcpus, memoryMiB: profile.memoryMiB, diskMiB: mbToMiB(diskMb) },
-    };
-  },
+  sizes: cloudflareSizes,
   methods: {
     instances: {
+      lifetime: cloudflareLifetime,
+      commandLimit: cloudflareCommandLimit,
       create: async (
         config: CloudflareConfig,
         options?: CreateInstanceOptions
@@ -718,6 +641,10 @@ export const cloudflare = defineProvider<CloudflareSandbox, CloudflareConfig>({
 
         if (options?.snapshotId !== undefined && !options.sandboxId) {
           await requireBridgeFeature(config, 'snapshots', 'snapshots');
+        }
+        if ((options as Record<string, unknown> | undefined)?.[NEEDS_START_READY] === true
+          && !(await hasBridgeFeature(bridgeTarget(config), 'start-ready'))) {
+          throw new InstanceSizeError('unsupported', START_READY_REASON);
         }
 
         if (isRemote(config)) {
@@ -777,11 +704,11 @@ export const cloudflare = defineProvider<CloudflareSandbox, CloudflareConfig>({
             sandboxId,
           };
         } catch (error) {
-          throw new Error(
+          throw Object.assign(new Error(
             `Failed to create Cloudflare sandbox: ${
               error instanceof Error ? error.message : String(error)
             }`
-          );
+          ), { cause: error });
         }
       },
 
@@ -862,16 +789,10 @@ export const cloudflare = defineProvider<CloudflareSandbox, CloudflareConfig>({
         command: string,
         options?: RunCommandOptions
       ): Promise<CommandResult> => {
-        const startTime = Date.now();
         try {
           return await exec(cfSandbox, command, options);
         } catch (error) {
-          return {
-            stdout: '',
-            stderr: error instanceof Error ? error.message : String(error),
-            exitCode: 127,
-            durationMs: Date.now() - startTime,
-          };
+          throw Object.assign(new Error(`Cloudflare runCommand failed: ${error instanceof Error ? error.message : String(error)}`), { cause: error });
         }
       },
 
@@ -885,7 +806,7 @@ export const cloudflare = defineProvider<CloudflareSandbox, CloudflareConfig>({
             provider: 'cloudflare',
             status: 'running',
             createdAt: new Date(),
-            timeout: cfSandbox.timeoutMs,
+            timeout: 0, // no configured lifetime (see cloudflareLifetime)
             metadata: { mode: cfSandbox.remote ? 'remote' : 'direct' },
           };
         } catch (error) {
@@ -894,7 +815,7 @@ export const cloudflare = defineProvider<CloudflareSandbox, CloudflareConfig>({
             provider: 'cloudflare',
             status: 'error',
             createdAt: new Date(),
-            timeout: cfSandbox.timeoutMs,
+            timeout: 0, // no configured lifetime (see cloudflareLifetime)
             metadata: {
               mode: cfSandbox.remote ? 'remote' : 'direct',
               error: error instanceof Error ? error.message : String(error),

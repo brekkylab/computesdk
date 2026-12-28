@@ -6,6 +6,7 @@ import type { MosaicTemplateOptions } from '../index.js';
 const originalFetch = globalThis.fetch;
 
 afterEach(() => {
+  vi.useRealTimers();
   globalThis.fetch = originalFetch;
   vi.restoreAllMocks();
 });
@@ -93,7 +94,7 @@ describe('Mosaic ComputeSDK provider', () => {
     expect(calls[0].body.network_enabled).toBe(false);
   });
 
-  it('boots an environment when the template is not a stock one', async () => {
+  it('boots an environment when the template is not stock and passes OCI image directly', async () => {
     const calls = gateway({
       'POST /v1/sandboxes': () => json({ id: 'sbx-env', state: 'running', tti_ms: 1 }),
     });
@@ -103,11 +104,10 @@ describe('Mosaic ComputeSDK provider', () => {
     await provider.sandbox.create({ image: 'python:3.12-slim' });
     await provider.sandbox.create({ snapshotId: 'snap-123' });
 
-    expect(calls.map((call) => call.body.snapshot_id)).toEqual([
-      'my-toolchain',
-      'python:3.12-slim',
-      'snap-123',
-    ]);
+    expect(calls[0].body.snapshot_id).toBe('my-toolchain');
+    expect(calls[1].body.image).toBe('python:3.12-slim');
+    expect(calls[1].body.snapshot_id).toBeUndefined();
+    expect(calls[2].body.snapshot_id).toBe('snap-123');
     expect(calls.every((call) => call.body.template === undefined)).toBe(true);
   });
 
@@ -224,8 +224,8 @@ describe('Mosaic ComputeSDK provider', () => {
   it('falls back to the shell for paths the files API cannot reach', async () => {
     const commands: string[] = [];
     gateway({
-      'POST /v1/sandboxes': () => json({ id: 'sbx-tmp', state: 'running', tti_ms: 1 }),
-      'POST /v1/sandboxes/sbx-tmp/exec': (body) => {
+      'POST /v1/sandboxes': () => json({ id: 'sbx-etc', state: 'running', tti_ms: 1 }),
+      'POST /v1/sandboxes/sbx-etc/exec': (body) => {
         commands.push(body.cmd);
         return json({ stdout: 'outside\n', stderr: '', exit_code: 0, tti_ms: 1 });
       },
@@ -233,8 +233,8 @@ describe('Mosaic ComputeSDK provider', () => {
 
     const sandbox = await mosaic(config).sandbox.create();
 
-    expect(await sandbox.filesystem.readFile('/tmp/note')).toBe('outside\n');
-    expect(commands[0]).toBe('cat "/tmp/note"');
+    expect(await sandbox.filesystem.readFile('/etc/note')).toBe('outside\n');
+    expect(commands[0]).toBe("cat -- '/etc/note'");
   });
 
   it('checkpoints a sandbox as a named snapshot', async () => {
@@ -410,10 +410,9 @@ describe('Mosaic ComputeSDK provider', () => {
       return json({ id: 'sbx-timeout', state: 'running', tti_ms: 4 });
     }) as typeof fetch;
 
-    const provider = mosaic({ ...config, maxConcurrentRequests: 1 });
-    const first = provider.sandbox.create({});
+    const first = mosaic({ ...config, maxConcurrentRequests: 1 }).sandbox.create({});
     // Queued behind a request that outlives the second caller's own deadline.
-    const second = provider.sandbox.create({ timeout: 300 });
+    const second = mosaic({ ...config, maxConcurrentRequests: 1, requestTimeoutMs: 300 }).sandbox.create({});
 
     await expect(second).resolves.toMatchObject({ sandboxId: 'sbx-timeout' });
     released();
@@ -472,24 +471,47 @@ describe('Mosaic ComputeSDK provider', () => {
     const sandbox = await mosaic(config).sandbox.create();
 
     expect(await sandbox.filesystem.readFile('/workspace/link.txt')).toBe('payload');
-    expect(calls.at(-1)?.body.cmd).toContain('cat "/workspace/link.txt"');
+    expect(calls.at(-1)?.body.cmd).toContain("cat -- '/workspace/link.txt'");
   });
 
   it('writes a file too big for one exec body through staged uploads', async () => {
     const calls = gateway({
       'POST /v1/sandboxes': () => json({ id: 'sbx-up', state: 'running' }),
       'PUT /v1/sandboxes/sbx-up/files/content': () => json({ path: 'part', size: 1 }),
-      'POST /v1/sandboxes/sbx-up/exec': () => json({ stdout: '', stderr: '', exit_code: 0 }),
+      'POST /v1/sandboxes/sbx-up/exec': (body) => {
+        if (body.cmd.startsWith('mktemp -d')) {
+          return json({ stdout: '/tmp/.mosaic-stage-12345678\n', stderr: '', exit_code: 0 });
+        }
+        return json({ stdout: '', stderr: '', exit_code: 0 });
+      },
     });
 
     const sandbox = await mosaic(config).sandbox.create();
-    await sandbox.filesystem.writeFile('/tmp/bench/big.txt', 'x'.repeat(100 * 1024));
+    await sandbox.filesystem.writeFile('/var/tmp/big.txt', 'x'.repeat(100 * 1024));
 
     const execs = calls.filter((call) => call.method === 'POST' && call.url.endsWith('/exec'));
     expect(calls.filter((call) => call.method === 'PUT')).toHaveLength(1);
     expect(execs.every((call) => JSON.stringify(call.body).length < 1024)).toBe(true);
-    expect(execs[0].body.cmd).toMatch(/cat "\/workspace\/\.computesdk-upload-[^"]+"\/\* > "\/tmp\/bench\/big\.txt"/);
-    expect(execs[1].body.cmd).toMatch(/^rm -rf "\/workspace\/\.computesdk-upload-/);
+    expect(execs[1].body.cmd).toContain("cat -- '/tmp/.mosaic-stage-12345678/data' > '/var/tmp/big.txt'");
+    expect(execs[2].body.cmd).toBe("rm -rf -- '/tmp/.mosaic-stage-12345678'");
+  });
+
+  it('routes /tmp natively through the files API, uses native exists, and treats absent remove as idempotent', async () => {
+    const calls = gateway({
+      'POST /v1/sandboxes': () => json({ id: 'sbx-native', state: 'running' }),
+      'PUT /v1/sandboxes/sbx-native/files/content': () => json({ path: '/tmp/a.txt', size: 2 }),
+      'GET /v1/sandboxes/sbx-native/files': () =>
+        json({ entries: [{ name: 'a.txt', path: '/tmp/a.txt', kind: 'file', size: 2, modified_at_ns: 1_000_000 }] }),
+      'DELETE /v1/sandboxes/sbx-native/files/content': () =>
+        json({ error: 'delete_failed', message: 'not found' }, 404),
+    });
+
+    const sandbox = await mosaic(config).sandbox.create();
+    await sandbox.filesystem.writeFile('/tmp/a.txt', 'hi');
+    expect(await sandbox.filesystem.exists('/tmp/a.txt')).toBe(true);
+    expect(await sandbox.filesystem.exists('/tmp/missing.txt')).toBe(false);
+    await expect(sandbox.filesystem.remove('/tmp/missing.txt')).resolves.toBeUndefined();
+    expect(calls.some((call) => call.url.endsWith('/exec'))).toBe(false);
   });
 
   it('pauses and resumes the same sandbox through its native handle', async () => {
@@ -532,5 +554,850 @@ describe('Mosaic ComputeSDK provider', () => {
     ]);
     expect(provider.sandbox.pause).toEqual({ memory: true });
     expect(provider.snapshot!.capabilities).toEqual({ scope: 'rootfs', memory: true, destroysSource: false });
+  });
+
+  it('runs long commands detached, polls logs through draining, and preserves stdout, stderr, and exitCode', async () => {
+    vi.useFakeTimers();
+    const logQueries: string[] = [];
+    let pollCount = 0;
+
+    globalThis.fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/v1/sandboxes' && init?.method === 'POST') {
+        return json({ id: 'sbx-long', state: 'running', tti_ms: 5 });
+      }
+      if (url.pathname === '/v1/sandboxes/sbx-long/processes' && init?.method === 'POST') {
+        const headers = init.headers as Record<string, string>;
+        expect(headers['idempotency-key']).toBeTruthy();
+        expect(JSON.parse(String(init.body))).toEqual({
+          cmd: 'build.sh',
+          timeout_ms: 600_000,
+          pty: false,
+        });
+        return json({ id: 'proc-1', state: 'running', exit_code: null });
+      }
+      if (url.pathname === '/v1/sandboxes/sbx-long/processes/proc-1/input' && init?.method === 'POST') {
+        expect(JSON.parse(String(init.body))).toEqual({ data: '', close: true });
+        return new Response(null, { status: 204 });
+      }
+      if (url.pathname === '/v1/sandboxes/sbx-long/processes/proc-1/logs') {
+        logQueries.push(url.search);
+        pollCount += 1;
+        if (pollCount === 1) {
+          return json({
+            stdout: 'step 1\n',
+            stderr: '',
+            next_stdout_offset: 7,
+            next_stderr_offset: 0,
+            state: 'running',
+          });
+        }
+        if (pollCount === 2) {
+          return json({
+            stdout: 'step 2\n',
+            stderr: 'warn\n',
+            next_stdout_offset: 14,
+            next_stderr_offset: 5,
+            state: 'finished',
+            draining: true,
+          });
+        }
+        if (pollCount === 3) {
+          return json({
+            stdout: 'done\n',
+            stderr: '',
+            next_stdout_offset: 19,
+            next_stderr_offset: 5,
+            state: 'finished',
+            draining: false,
+          });
+        }
+        if (pollCount === 4) {
+          // Simulate final bytes written between the guest's log read and exit check.
+          return json({
+            stdout: 'tail\n',
+            stderr: '',
+            next_stdout_offset: 24,
+            next_stderr_offset: 5,
+            state: 'finished',
+            draining: false,
+          });
+        }
+        return json({
+          stdout: '',
+          stderr: '',
+          next_stdout_offset: 24,
+          next_stderr_offset: 5,
+          state: 'finished',
+          draining: false,
+        });
+      }
+      if (url.pathname === '/v1/sandboxes/sbx-long/processes/proc-1' && init?.method === 'GET') {
+        return json({ id: 'proc-1', state: 'finished', exit_code: 2 });
+      }
+      throw new Error(`Unexpected request: ${init?.method} ${url}`);
+    }) as typeof fetch;
+
+    const sandbox = await mosaic(config).sandbox.create();
+    const runPromise = sandbox.runCommand('build.sh', { timeout: 600_000 });
+
+    await vi.runAllTimersAsync();
+    const result = await runPromise;
+
+    expect(result.stdout).toBe('step 1\nstep 2\ndone\ntail\n');
+    expect(result.stderr).toBe('warn\n');
+    expect(result.exitCode).toBe(2);
+    expect(logQueries).toEqual([
+      '?stdout_offset=0&stderr_offset=0',
+      '?stdout_offset=7&stderr_offset=0',
+      '?stdout_offset=14&stderr_offset=5',
+      '?stdout_offset=19&stderr_offset=5',
+      '?stdout_offset=24&stderr_offset=5',
+    ]);
+  });
+
+  it('returns a detached command once it exits even if background descendants keep it draining', async () => {
+    vi.useFakeTimers();
+    const methods: string[] = [];
+    let logPolls = 0;
+
+    globalThis.fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(String(input));
+      methods.push(`${init?.method ?? 'GET'} ${url.pathname}`);
+      if (url.pathname === '/v1/sandboxes' && init?.method === 'POST') {
+        return json({ id: 'sbx-bg', state: 'running', tti_ms: 5 });
+      }
+      if (url.pathname === '/v1/sandboxes/sbx-bg/processes' && init?.method === 'POST') {
+        return json({ id: 'proc-bg', state: 'running', exit_code: null });
+      }
+      if (url.pathname === '/v1/sandboxes/sbx-bg/processes/proc-bg/input' && init?.method === 'POST') {
+        return new Response(null, { status: 204 });
+      }
+      if (url.pathname === '/v1/sandboxes/sbx-bg/processes/proc-bg/logs') {
+        logPolls += 1;
+        const first = logPolls === 1;
+        return json({
+          stdout: first ? '321\n' : '',
+          stderr: '',
+          next_stdout_offset: 4,
+          next_stderr_offset: 0,
+          state: 'finished',
+          draining: true,
+        });
+      }
+      if (url.pathname === '/v1/sandboxes/sbx-bg/processes/proc-bg' && init?.method === 'GET') {
+        return json({ id: 'proc-bg', state: 'finished', draining: true, exit_code: 0 });
+      }
+      throw new Error(`Unexpected request: ${init?.method} ${url}`);
+    }) as typeof fetch;
+
+    const sandbox = await mosaic(config).sandbox.create();
+    const started = Date.now();
+    const runPromise = sandbox.runCommand('nohup sh -c "while :; do sleep 1; done" >/dev/null 2>&1 & echo $!', {
+      timeout: 120_000,
+    });
+
+    await vi.runAllTimersAsync();
+    const result = await runPromise;
+
+    expect(result.stdout).toBe('321\n');
+    expect(result.exitCode).toBe(0);
+    expect(Date.now() - started).toBeLessThan(10_000);
+    expect(methods).not.toContain('DELETE /v1/sandboxes/sbx-bg/processes/proc-bg');
+  });
+
+  it('survives dropped connections and transient 502/409 errors on start, poll, and info without duplicate launches', async () => {
+    vi.useFakeTimers();
+    const seenStartKeys: string[] = [];
+    let startAttempts = 0;
+    let pollAttempts = 0;
+    let infoAttempts = 0;
+
+    globalThis.fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/v1/sandboxes' && init?.method === 'POST') {
+        return json({ id: 'sbx-retry', state: 'running', tti_ms: 5 });
+      }
+      if (url.pathname === '/v1/sandboxes/sbx-retry/processes' && init?.method === 'POST') {
+        startAttempts += 1;
+        seenStartKeys.push((init.headers as Record<string, string>)['idempotency-key']);
+        if (startAttempts === 1) throw new TypeError('fetch failed: socket hang up');
+        if (startAttempts === 2) {
+          return json({ error: 'idempotency_key_in_flight', retryable: true }, 409);
+        }
+        return json({ id: 'proc-retry', state: 'running', exit_code: null });
+      }
+      if (url.pathname === '/v1/sandboxes/sbx-retry/processes/proc-retry/input' && init?.method === 'POST') {
+        return new Response(null, { status: 204 });
+      }
+      if (url.pathname === '/v1/sandboxes/sbx-retry/processes/proc-retry/logs') {
+        pollAttempts += 1;
+        if (pollAttempts === 1) throw new TypeError('fetch failed: ECONNRESET');
+        if (pollAttempts === 2) return new Response('bad gateway', { status: 502 });
+        if (pollAttempts === 3) {
+          return json({
+            stdout: 'recovered\n',
+            stderr: '',
+            next_stdout_offset: 10,
+            next_stderr_offset: 0,
+            state: 'finished',
+          });
+        }
+        return json({
+          stdout: '',
+          stderr: '',
+          next_stdout_offset: 10,
+          next_stderr_offset: 0,
+          state: 'finished',
+        });
+      }
+      if (url.pathname === '/v1/sandboxes/sbx-retry/processes/proc-retry' && init?.method === 'GET') {
+        infoAttempts += 1;
+        if (infoAttempts === 1) return new Response('service unavailable', { status: 503 });
+        return json({ id: 'proc-retry', state: 'finished', exit_code: 0 });
+      }
+      throw new Error(`Unexpected request: ${init?.method} ${url}`);
+    }) as typeof fetch;
+
+    const sandbox = await mosaic(config).sandbox.create();
+    const runPromise = sandbox.runCommand('long-task', { timeout: 60_000 });
+
+    await vi.runAllTimersAsync();
+    const result = await runPromise;
+
+    expect(result.stdout).toBe('recovered\n');
+    expect(result.exitCode).toBe(0);
+    expect(startAttempts).toBe(3);
+    expect(new Set(seenStartKeys).size).toBe(1);
+    expect(pollAttempts).toBe(4);
+    expect(infoAttempts).toBe(2);
+  });
+
+  it('fails immediately on non-transient 4xx errors and stops after bounded retries', async () => {
+    vi.useFakeTimers();
+    let pollCalls = 0;
+
+    globalThis.fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/v1/sandboxes' && init?.method === 'POST') {
+        return json({ id: 'sbx-err', state: 'running', tti_ms: 5 });
+      }
+      if (url.pathname === '/v1/sandboxes/sbx-err/processes' && init?.method === 'POST') {
+        return json({ id: 'proc-err', state: 'running', exit_code: null });
+      }
+      if (url.pathname === '/v1/sandboxes/sbx-err/processes/proc-err/input' && init?.method === 'POST') {
+        return new Response(null, { status: 204 });
+      }
+      if (url.pathname === '/v1/sandboxes/sbx-err/processes/proc-err/logs') {
+        pollCalls += 1;
+        return json({ error: 'not_found', message: 'sandbox destroyed' }, 404);
+      }
+      throw new Error(`Unexpected request: ${init?.method} ${url}`);
+    }) as typeof fetch;
+
+    const sandbox = await mosaic(config).sandbox.create();
+    await expect(sandbox.runCommand('task', { timeout: 60_000 })).rejects.toThrow(/404.*sandbox destroyed/);
+    expect(pollCalls).toBe(1);
+
+    let transientCalls = 0;
+    globalThis.fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/v1/sandboxes/sbx-err/processes' && init?.method === 'POST') {
+        return json({ id: 'proc-flaky', state: 'running', exit_code: null });
+      }
+      if (url.pathname === '/v1/sandboxes/sbx-err/processes/proc-flaky/input' && init?.method === 'POST') {
+        return new Response(null, { status: 204 });
+      }
+      if (url.pathname === '/v1/sandboxes/sbx-err/processes/proc-flaky/logs') {
+        transientCalls += 1;
+        return new Response('bad gateway', { status: 502 });
+      }
+      throw new Error(`Unexpected request: ${init?.method} ${url}`);
+    }) as typeof fetch;
+
+    const flaky = sandbox.runCommand('task', { timeout: 60_000 });
+    const rejection = expect(flaky).rejects.toThrow(/502/);
+    await vi.runAllTimersAsync();
+    await rejection;
+    expect(transientCalls).toBe(6);
+  });
+
+  it('kills the detached process and rejects when the command timeout expires', async () => {
+    vi.useFakeTimers();
+    let killed = false;
+
+    globalThis.fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/v1/sandboxes' && init?.method === 'POST') {
+        return json({ id: 'sbx-to', state: 'running', tti_ms: 5 });
+      }
+      if (url.pathname === '/v1/sandboxes/sbx-to/processes' && init?.method === 'POST') {
+        return json({ id: 'proc-to', state: 'running', exit_code: null });
+      }
+      if (url.pathname === '/v1/sandboxes/sbx-to/processes/proc-to/input' && init?.method === 'POST') {
+        return new Response(null, { status: 204 });
+      }
+      if (url.pathname === '/v1/sandboxes/sbx-to/processes/proc-to/logs') {
+        return json({
+          stdout: '',
+          stderr: '',
+          next_stdout_offset: 0,
+          next_stderr_offset: 0,
+          state: 'running',
+        });
+      }
+      if (url.pathname === '/v1/sandboxes/sbx-to/processes/proc-to' && init?.method === 'DELETE') {
+        killed = true;
+        return new Response(null, { status: 204 });
+      }
+      throw new Error(`Unexpected request: ${init?.method} ${url}`);
+    }) as typeof fetch;
+
+    const sandbox = await mosaic(config).sandbox.create();
+    const runPromise = sandbox.runCommand('sleep 120', { timeout: 60_000 });
+    const rejection = expect(runPromise).rejects.toThrow(/timed out after 60000ms/);
+    await vi.runAllTimersAsync();
+    await rejection;
+    expect(killed).toBe(true);
+  });
+
+  it('falls back to /exec when POST /processes is refused before launch for keep_no_output or isolated live recovery', async () => {
+    for (const refusal of [
+      { status: 409, body: JSON.stringify({ error: 'keep_no_output' }) },
+      { status: 400, body: JSON.stringify({ error: 'process deadlines is outside the isolated live recovery subset' }) },
+    ]) {
+      let execCalls = 0;
+      globalThis.fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+        const url = new URL(String(input));
+        if (url.pathname === '/v1/sandboxes' && init?.method === 'POST') {
+          return json({ id: 'sbx-fb', state: 'running', tti_ms: 5 });
+        }
+        if (url.pathname === '/v1/sandboxes/sbx-fb/processes' && init?.method === 'POST') {
+          return new Response(refusal.body, { status: refusal.status });
+        }
+        if (url.pathname === '/v1/sandboxes/sbx-fb/exec' && init?.method === 'POST') {
+          execCalls += 1;
+          return json({ stdout: 'fallback-ok\n', stderr: '', exit_code: 0, duration_ms: 12 });
+        }
+        throw new Error(`Unexpected request: ${init?.method} ${url}`);
+      }) as typeof fetch;
+
+      const sandbox = await mosaic(config).sandbox.create();
+      const result = await sandbox.runCommand('long-task', { timeout: 60_000 });
+      expect(result.stdout).toBe('fallback-ok\n');
+      expect(result.exitCode).toBe(0);
+      expect(execCalls).toBe(1);
+    }
+  });
+
+  it('does not retry non-transport errors such as invalid env var names', async () => {
+    let fetchCalls = 0;
+    globalThis.fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/v1/sandboxes' && init?.method === 'POST') {
+        return json({ id: 'sbx-env-err', state: 'running', tti_ms: 5 });
+      }
+      fetchCalls += 1;
+      throw new Error(`Unexpected request: ${init?.method} ${url}`);
+    }) as typeof fetch;
+
+    const sandbox = await mosaic(config).sandbox.create();
+    await expect(
+      sandbox.runCommand('echo hi', { timeout: 60_000, env: { 'BAD-NAME': '1' } }),
+    ).rejects.toThrow(/Invalid environment variable name/);
+    expect(fetchCalls).toBe(0);
+  });
+
+  it('kills the detached process best-effort when polling or stdin-close fails after start', async () => {
+    for (const failureStage of ['stdin-close', 'poll'] as const) {
+      let killed = false;
+      globalThis.fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+        const url = new URL(String(input));
+        if (url.pathname === '/v1/sandboxes' && init?.method === 'POST') {
+          return json({ id: 'sbx-kill', state: 'running', tti_ms: 5 });
+        }
+        if (url.pathname === '/v1/sandboxes/sbx-kill/processes' && init?.method === 'POST') {
+          return json({ id: 'proc-kill', state: 'running', exit_code: null }, 201);
+        }
+        if (url.pathname === '/v1/sandboxes/sbx-kill/processes/proc-kill/input' && init?.method === 'POST') {
+          if (failureStage === 'stdin-close') {
+            return new Response(JSON.stringify({ error: 'internal_error' }), { status: 500 });
+          }
+          return new Response(null, { status: 204 });
+        }
+        if (url.pathname === '/v1/sandboxes/sbx-kill/processes/proc-kill/logs' && init?.method === 'GET') {
+          return new Response(JSON.stringify({ error: 'internal_error' }), { status: 500 });
+        }
+        if (url.pathname === '/v1/sandboxes/sbx-kill/processes/proc-kill' && init?.method === 'DELETE') {
+          killed = true;
+          return new Response(null, { status: 204 });
+        }
+        throw new Error(`Unexpected request: ${init?.method} ${url}`);
+      }) as typeof fetch;
+
+      const sandbox = await mosaic(config).sandbox.create();
+      await expect(sandbox.runCommand('long-task', { timeout: 60_000 })).rejects.toThrow(/500/);
+      expect(killed).toBe(true);
+    }
+  });
+
+  it('streams detached command logs over SSE without polling backoff', async () => {
+    const encoder = new TextEncoder();
+    const logQueries: string[] = [];
+
+    globalThis.fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/v1/sandboxes' && init?.method === 'POST') {
+        return json({ id: 'sbx-sse', state: 'running', tti_ms: 5 });
+      }
+      if (url.pathname === '/v1/sandboxes/sbx-sse/processes' && init?.method === 'POST') {
+        return json({ id: 'proc-sse', state: 'running', exit_code: null });
+      }
+      if (url.pathname === '/v1/sandboxes/sbx-sse/processes/proc-sse/input' && init?.method === 'POST') {
+        return new Response(null, { status: 204 });
+      }
+      if (url.pathname === '/v1/sandboxes/sbx-sse/processes/proc-sse/stream' && init?.method === 'GET') {
+        expect(url.search).toBe('?stdout_offset=0&stderr_offset=0');
+        const body = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(encoder.encode(
+              `event: logs\ndata: ${JSON.stringify({ stdout: 'hello\n', stderr: '', next_stdout_offset: 6, next_stderr_offset: 0, state: 'running' })}\n\n`,
+            ));
+            controller.enqueue(encoder.encode(
+              `event: logs\ndata: ${JSON.stringify({ stdout: 'world\n', stderr: 'warn\n', next_stdout_offset: 12, next_stderr_offset: 5, state: 'finished', draining: false })}\n\n`,
+            ));
+            controller.close();
+          },
+        });
+        return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+      }
+      if (url.pathname === '/v1/sandboxes/sbx-sse/processes/proc-sse/logs' && init?.method === 'GET') {
+        logQueries.push(url.search);
+        return json({ stdout: '', stderr: '', next_stdout_offset: 12, next_stderr_offset: 5, state: 'finished', draining: false });
+      }
+      if (url.pathname === '/v1/sandboxes/sbx-sse/processes/proc-sse' && init?.method === 'GET') {
+        return json({ id: 'proc-sse', state: 'finished', exit_code: 0 });
+      }
+      throw new Error(`Unexpected request: ${init?.method} ${url}`);
+    }) as typeof fetch;
+
+    const sandbox = await mosaic(config).sandbox.create();
+    const result = await sandbox.runCommand('build.sh', { timeout: 120_000 });
+
+    expect(result.stdout).toBe('hello\nworld\n');
+    expect(result.stderr).toBe('warn\n');
+    expect(result.exitCode).toBe(0);
+    // Only the single trailing drain call after SSE delivered state=finished.
+    expect(logQueries).toEqual(['?stdout_offset=12&stderr_offset=5']);
+  });
+
+  it('falls back to /logs polling from the last streamed offset when SSE drops mid-command', async () => {
+    vi.useFakeTimers();
+    const encoder = new TextEncoder();
+    const logQueries: string[] = [];
+
+    globalThis.fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/v1/sandboxes' && init?.method === 'POST') {
+        return json({ id: 'sbx-drop', state: 'running', tti_ms: 5 });
+      }
+      if (url.pathname === '/v1/sandboxes/sbx-drop/processes' && init?.method === 'POST') {
+        return json({ id: 'proc-drop', state: 'running', exit_code: null });
+      }
+      if (url.pathname === '/v1/sandboxes/sbx-drop/processes/proc-drop/input' && init?.method === 'POST') {
+        return new Response(null, { status: 204 });
+      }
+      if (url.pathname === '/v1/sandboxes/sbx-drop/processes/proc-drop/stream' && init?.method === 'GET') {
+        const body = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(encoder.encode(
+              `event: logs\ndata: ${JSON.stringify({ stdout: 'part1\n', stderr: '', next_stdout_offset: 6, next_stderr_offset: 0, state: 'running' })}\n\n`,
+            ));
+            controller.enqueue(encoder.encode('event: error\ndata: {"error":"dropped"}\n\n'));
+            controller.close();
+          },
+        });
+        return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+      }
+      if (url.pathname === '/v1/sandboxes/sbx-drop/processes/proc-drop/logs' && init?.method === 'GET') {
+        logQueries.push(url.search);
+        if (logQueries.length === 1) {
+          return json({ stdout: 'part2\n', stderr: '', next_stdout_offset: 12, next_stderr_offset: 0, state: 'finished', draining: false });
+        }
+        return json({ stdout: '', stderr: '', next_stdout_offset: 12, next_stderr_offset: 0, state: 'finished', draining: false });
+      }
+      if (url.pathname === '/v1/sandboxes/sbx-drop/processes/proc-drop' && init?.method === 'GET') {
+        return json({ id: 'proc-drop', state: 'finished', exit_code: 0 });
+      }
+      throw new Error(`Unexpected request: ${init?.method} ${url}`);
+    }) as typeof fetch;
+
+    const sandbox = await mosaic(config).sandbox.create();
+    const runPromise = sandbox.runCommand('build.sh', { timeout: 120_000 });
+    await vi.runAllTimersAsync();
+    const result = await runPromise;
+
+    expect(result.stdout).toBe('part1\npart2\n');
+    expect(result.exitCode).toBe(0);
+    expect(logQueries).toEqual([
+      '?stdout_offset=6&stderr_offset=0',
+      '?stdout_offset=12&stderr_offset=0',
+    ]);
+  });
+
+  it('bounds SSE draining grace when background descendants keep a finished process draining', async () => {
+    vi.useFakeTimers();
+    const encoder = new TextEncoder();
+
+    globalThis.fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/v1/sandboxes' && init?.method === 'POST') {
+        return json({ id: 'sbx-sse-bg', state: 'running', tti_ms: 5 });
+      }
+      if (url.pathname === '/v1/sandboxes/sbx-sse-bg/processes' && init?.method === 'POST') {
+        return json({ id: 'proc-sse-bg', state: 'running', exit_code: null });
+      }
+      if (url.pathname === '/v1/sandboxes/sbx-sse-bg/processes/proc-sse-bg/input' && init?.method === 'POST') {
+        return new Response(null, { status: 204 });
+      }
+      if (url.pathname === '/v1/sandboxes/sbx-sse-bg/processes/proc-sse-bg/stream' && init?.method === 'GET') {
+        const signal = init.signal;
+        const body = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(encoder.encode(
+              `event: logs\ndata: ${JSON.stringify({ stdout: 'bg\n', stderr: '', next_stdout_offset: 3, next_stderr_offset: 0, state: 'finished', draining: true })}\n\n`,
+            ));
+            signal?.addEventListener('abort', () => {
+              controller.error(signal.reason ?? new Error('aborted'));
+            }, { once: true });
+          },
+        });
+        return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+      }
+      if (url.pathname === '/v1/sandboxes/sbx-sse-bg/processes/proc-sse-bg/logs' && init?.method === 'GET') {
+        return json({ stdout: '', stderr: '', next_stdout_offset: 3, next_stderr_offset: 0, state: 'finished', draining: true });
+      }
+      if (url.pathname === '/v1/sandboxes/sbx-sse-bg/processes/proc-sse-bg' && init?.method === 'GET') {
+        return json({ id: 'proc-sse-bg', state: 'finished', draining: true, exit_code: 0 });
+      }
+      throw new Error(`Unexpected request: ${init?.method} ${url}`);
+    }) as typeof fetch;
+
+    const sandbox = await mosaic(config).sandbox.create();
+    const started = Date.now();
+    try {
+      const runPromise = sandbox.runCommand('bg.sh', { timeout: 120_000 });
+      await vi.runAllTimersAsync();
+      const result = await runPromise;
+
+      expect(result.stdout).toBe('bg\n');
+      expect(result.exitCode).toBe(0);
+      expect(Date.now() - started).toBeLessThan(10_000);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not hold a requestQueue slot across an open SSE stream', async () => {
+    const { subscribe, unsubscribe } = await import('node:diagnostics_channel');
+    const encoder = new TextEncoder();
+    let finishStream!: () => void;
+    let streamOpened!: () => void;
+    const streamOpenedPromise = new Promise<void>((resolve) => {
+      streamOpened = resolve;
+    });
+    const queueEvents: Array<{ event: string; inFlight: number; queued: boolean }> = [];
+    const onQueue = (msg: unknown) => {
+      queueEvents.push(msg as { event: string; inFlight: number; queued: boolean });
+    };
+    subscribe('mosaic:benchmark:adapter_queue', onQueue);
+
+    globalThis.fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/v1/sandboxes' && init?.method === 'POST') {
+        return json({ id: 'sbx-sse-slot', state: 'running', tti_ms: 5 });
+      }
+      if (url.pathname === '/v1/sandboxes/sbx-sse-slot/processes' && init?.method === 'POST') {
+        return json({ id: 'proc-sse-slot', state: 'running', exit_code: null });
+      }
+      if (url.pathname === '/v1/sandboxes/sbx-sse-slot/processes/proc-sse-slot/input' && init?.method === 'POST') {
+        return new Response(null, { status: 204 });
+      }
+      if (url.pathname === '/v1/sandboxes/sbx-sse-slot/processes/proc-sse-slot/stream' && init?.method === 'GET') {
+        const body = new ReadableStream<Uint8Array>({
+          start(controller) {
+            streamOpened();
+            finishStream = () => {
+              controller.enqueue(encoder.encode(
+                `event: logs\ndata: ${JSON.stringify({ stdout: 'done\n', stderr: '', next_stdout_offset: 5, next_stderr_offset: 0, state: 'finished', draining: false })}\n\n`,
+              ));
+              controller.close();
+            };
+          },
+        });
+        return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+      }
+      if (url.pathname === '/v1/sandboxes/sbx-sse-slot/exec' && init?.method === 'POST') {
+        return json({ exit_code: 0, stdout: 'quick\n', stderr: '' });
+      }
+      if (url.pathname === '/v1/sandboxes/sbx-sse-slot/processes/proc-sse-slot/logs' && init?.method === 'GET') {
+        return json({ stdout: '', stderr: '', next_stdout_offset: 5, next_stderr_offset: 0, state: 'finished', draining: false });
+      }
+      if (url.pathname === '/v1/sandboxes/sbx-sse-slot/processes/proc-sse-slot' && init?.method === 'GET') {
+        return json({ id: 'proc-sse-slot', state: 'finished', draining: false, exit_code: 0 });
+      }
+      throw new Error(`Unexpected request: ${init?.method} ${url}`);
+    }) as typeof fetch;
+
+    try {
+      const sandbox = await mosaic(config).sandbox.create();
+      const longRun = sandbox.runCommand('long.sh', { timeout: 120_000 });
+      await streamOpenedPromise;
+
+      const acquiredBeforeQuick = queueEvents.filter((e) => e.event === 'acquire').length;
+      const releasedBeforeQuick = queueEvents.filter((e) => e.event === 'release').length;
+      // All prior RPC slots (create, start, stdin-close) are released while SSE stays open.
+      expect(acquiredBeforeQuick).toBe(releasedBeforeQuick);
+
+      const quickResult = await sandbox.runCommand('echo quick', { timeout: 5_000 });
+      expect(quickResult.stdout).toBe('quick\n');
+
+      finishStream();
+      const longResult = await longRun;
+      expect(longResult.stdout).toBe('done\n');
+      expect(longResult.exitCode).toBe(0);
+    } finally {
+      unsubscribe('mosaic:benchmark:adapter_queue', onQueue);
+    }
+  });
+
+  it('prioritizes queued exec requests when requestQueuePolicy is exec-first and honors abort while queued', async () => {
+    let releaseFirst!: () => void;
+    let markFirstEntered!: () => void;
+    const firstEntered = new Promise<void>((resolve) => { markFirstEntered = resolve; });
+    const order: string[] = [];
+    let createCalls = 0;
+
+    globalThis.fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/v1/sandboxes' && init?.method === 'POST') {
+        createCalls += 1;
+        const call = createCalls;
+        order.push(`create-${call}`);
+        if (call === 2) {
+          markFirstEntered();
+          await new Promise<void>((resolve) => { releaseFirst = resolve; });
+        }
+        return json({ id: `sbx-q-${call}`, state: 'running', tti_ms: 5 });
+      }
+      if (url.pathname === '/v1/sandboxes/sbx-q-1/exec' && init?.method === 'POST') {
+        order.push('exec');
+        return json({ stdout: 'ok\n', stderr: '', exit_code: 0, duration_ms: 1 });
+      }
+      throw new Error(`Unexpected request: ${init?.method} ${url}`);
+    }) as typeof fetch;
+
+    const provider = mosaic({ ...config, maxConcurrentRequests: 1, requestQueuePolicy: 'exec-first' });
+    const seed = await provider.sandbox.create();
+    order.length = 0;
+
+    // Hold the single slot with create-2, then queue create-3, an aborted create-4, and an exec.
+    const firstCreate = provider.sandbox.create();
+    await firstEntered;
+    const secondCreate = provider.sandbox.create();
+    const abortController = new AbortController();
+    const abortedCreate = provider.sandbox.create({ signal: abortController.signal });
+    abortController.abort(new Error('caller cancelled'));
+    const prioritizedExec = seed.runCommand('echo hi');
+
+    await expect(abortedCreate).rejects.toThrow(/abort|caller cancelled/i);
+    releaseFirst();
+    await Promise.all([firstCreate, secondCreate, prioritizedExec]);
+
+    expect(order).toEqual(['create-2', 'exec', 'create-3']);
+  });
+
+  it('keeps bare options.image on snapshot_id for backward compatibility while routing OCI refs to image', async () => {
+    const calls = gateway({
+      'POST /v1/sandboxes': () => json({ id: 'sbx-img', state: 'running', tti_ms: 5 }),
+    });
+    const provider = mosaic(config);
+    await provider.sandbox.create({ image: 'my-toolchain' });
+    await provider.sandbox.create({ image: 'python:3.12-slim' });
+    expect(calls[0].body.snapshot_id).toBe('my-toolchain');
+    expect(calls[0].body.image).toBeUndefined();
+    expect(calls[1].body.image).toBe('python:3.12-slim');
+    expect(calls[1].body.snapshot_id).toBeUndefined();
+  });
+
+  it('falls back to shell test -e when exists() receives a non-404 4xx from the files API', async () => {
+    const calls = gateway({
+      'POST /v1/sandboxes': () => json({ id: 'sbx-ex', state: 'running', tti_ms: 5 }),
+      'GET /v1/sandboxes/sbx-ex/files': () =>
+        json({ error: 'symlink_forbidden', message: 'refusing to follow symlink' }, 403),
+      'POST /v1/sandboxes/sbx-ex/exec': () =>
+        json({ stdout: '', stderr: '', exit_code: 0, duration_ms: 1 }),
+    });
+    const sandbox = await mosaic(config).sandbox.create();
+    expect(await sandbox.filesystem.exists('/workspace/link/file')).toBe(true);
+    expect(calls.at(-1)?.body.cmd).toBe("test -e '/workspace/link/file'");
+  });
+
+  it('rethrows sandbox_not_found from exists() without falling back to /exec', async () => {
+    const calls = gateway({
+      'POST /v1/sandboxes': () => json({ id: 'sbx-gone', state: 'running', tti_ms: 5 }),
+      'GET /v1/sandboxes/sbx-gone/files': () =>
+        json({ error: 'sandbox_not_found', message: 'sandbox expired' }, 404),
+      'POST /v1/sandboxes/sbx-gone/exec': () =>
+        json({ error: 'insufficient_scope' }, 403),
+    });
+    const sandbox = await mosaic(config).sandbox.create();
+    await expect(sandbox.filesystem.exists('/workspace/a.txt')).rejects.toThrow(/sandbox_not_found/);
+    expect(calls.some((call) => call.url.endsWith('/exec'))).toBe(false);
+  });
+
+  it('creates, inspects, lists, deletes, and mounts persistent volumes', async () => {
+    const calls = gateway({
+      'POST /v1/volumes': (body) => json({ name: body.name, mount_path: '/mnt/data' }, 201),
+      'GET /v1/volumes/datasets': () =>
+        json({ name: 'datasets', mount_path: '/mnt/data', objects: 4, size_bytes: 1024 }),
+      'GET /v1/volumes/missing': () =>
+        json({ error: 'not_found', message: "This organization has no volume named 'missing'." }, 404),
+      'GET /v1/volumes': () =>
+        json({
+          volumes: [
+            { name: 'alpha', created_at: '2026-01-01T00:00:00Z', mount_path: '/mnt/data' },
+            { name: 'datasets', created_at: '2026-01-02T00:00:00Z', mount_path: '/mnt/data' },
+          ],
+        }),
+      'POST /v1/sandboxes': () => json({ id: 'sbx-vol', state: 'running', tti_ms: 9 }),
+      'DELETE /v1/volumes/datasets': () => json({ deleted: 'datasets', deleted_objects: 4 }),
+      'DELETE /v1/volumes/missing': () => json({ error: 'not_found' }, 404),
+    });
+
+    const sdk = compute({ provider: mosaic(config) });
+    const created = await sdk.volume.create({ name: 'datasets' });
+    expect(created).toMatchObject({ id: 'datasets', name: 'datasets', mountPath: '/mnt/data' });
+
+    const inspected = await sdk.volume.get('datasets');
+    expect(inspected).toMatchObject({
+      id: 'datasets',
+      name: 'datasets',
+      mountPath: '/mnt/data',
+      objects: 4,
+      sizeBytes: 1024,
+    });
+    expect(await sdk.volume.get('missing')).toBeNull();
+
+    const all = await sdk.volume.list();
+    expect(all.map((v) => v.name)).toEqual(['alpha', 'datasets']);
+    const limited = await sdk.volume.list({ limit: 1 });
+    expect(limited.map((v) => v.name)).toEqual(['alpha']);
+
+    await sdk.sandbox.create({
+      volumes: [
+        { volume: created, mountPath: '/mnt/csdk-vol' },
+        { volume: 'alpha', mountPath: '/mnt/alpha', readOnly: true },
+      ],
+    });
+    const createCall = calls.find((c) => c.method === 'POST' && c.url.endsWith('/v1/sandboxes'));
+    expect(createCall?.body.volumes).toEqual([
+      { name: 'datasets', mount_path: '/mnt/csdk-vol', read_only: false },
+      { name: 'alpha', mount_path: '/mnt/alpha', read_only: true },
+    ]);
+
+    await sdk.volume.delete('datasets');
+    await sdk.volume.delete('missing');
+    expect(calls.filter((c) => c.method === 'DELETE').map((c) => new URL(c.url).pathname)).toEqual([
+      '/v1/volumes/datasets',
+      '/v1/volumes/missing',
+    ]);
+  });
+
+  it('passes through native Mosaic volume specs untouched and omits empty volumes arrays', async () => {
+    const calls = gateway({
+      'POST /v1/sandboxes': () => json({ id: 'sbx-native', state: 'running', tti_ms: 5 }),
+    });
+
+    const provider = mosaic(config);
+    await provider.sandbox.create({ volumes: [] });
+    await provider.sandbox.create({
+      volumes: [{ name: 'datasets', mount_path: '/mnt/data', read_only: false }] as any,
+    });
+
+    expect(calls[0].body.volumes).toBeUndefined();
+    expect(calls[1].body.volumes).toEqual([
+      { name: 'datasets', mount_path: '/mnt/data', read_only: false },
+    ]);
+  });
+
+  it.each([
+    { timeout: 240_000, expected: 240 },
+    { timeout: 5_100, expected: 6 },
+    { timeout: 250, expected: 1 },
+  ])('forwards create timeout $timeout ms as max_lifetime_seconds=$expected', async ({ timeout, expected }) => {
+    const calls = gateway({
+      'POST /v1/sandboxes': () => json({ id: 'sbx-deadline', state: 'running', tti_ms: 8 }),
+    });
+
+    await mosaic(config).sandbox.create({ templateId: 'node-20', timeout });
+    expect(calls[0].body.max_lifetime_seconds).toBe(expected);
+  });
+
+  it('omits max_lifetime_seconds when create has no timeout, and refuses a non-positive one before create', async () => {
+    const calls = gateway({
+      'POST /v1/sandboxes': () => json({ id: 'sbx-no-deadline', state: 'running', tti_ms: 8 }),
+      'GET /v1/sandboxes/sbx-no-deadline': () =>
+        json({ id: 'sbx-no-deadline', template: 'node-20', state: 'running', memory_mb: 4096, vcpu: 2 }),
+    });
+
+    const provider = mosaic(config);
+    const sandbox = await provider.sandbox.create({ templateId: 'node-20' });
+    await expect(provider.sandbox.create({ templateId: 'node-20', timeout: 0 })).rejects.toMatchObject({ name: 'InstanceLifetimeError' });
+    await expect(provider.sandbox.create({ templateId: 'node-20', timeout: -5_000 })).rejects.toMatchObject({ name: 'InstanceLifetimeError' });
+    expect(calls).toHaveLength(1);
+    expect(calls[0].body).not.toHaveProperty('max_lifetime_seconds');
+    expect((await sandbox.getInfo()).timeout).toBe(0);
+  });
+
+  it('reports the configured lifetime from getInfo and declares an unknown limit', async () => {
+    gateway({
+      'POST /v1/sandboxes': () => json({ id: 'sbx-life', state: 'running', tti_ms: 8 }),
+      'GET /v1/sandboxes/sbx-life': () =>
+        json({ id: 'sbx-life', template: 'node-20', state: 'running', memory_mb: 4096, vcpu: 2 }),
+    });
+    const provider = mosaic(config);
+    expect(provider.instances.lifetime).toEqual({ unknown: true, extendable: false });
+    const sandbox = await provider.sandbox.create({ snapshotId: 'snap-1', timeout: 5_100 });
+    expect((await sandbox.getInfo()).timeout).toBe(6_000);
+  });
+
+  it('volume.list returns empty array when gateway omits volumes field', async () => {
+    gateway({
+      'GET /v1/volumes': () => json({}),
+    });
+
+    const sdk = mosaic(config);
+    expect(await sdk.volume!.list()).toEqual([]);
+  });
+
+  it('waits on create by requestTimeoutMs (or the image default), never by the sandbox lifetime', async () => {
+    const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+    const calls = gateway({
+      'POST /v1/sandboxes': () => json({ id: 'sbx-long-create', state: 'running', tti_ms: 8 }),
+    });
+
+    await mosaic(config).sandbox.create({ image: 'python:3.12-slim', timeout: 600_000 });
+    expect(setTimeoutSpy.mock.calls.some(([, ms]) => ms === 210_000)).toBe(true);
+    expect(setTimeoutSpy.mock.calls.some(([, ms]) => ms === 600_000)).toBe(false);
+    expect(calls[0].body.max_lifetime_seconds).toBe(600);
+
+    setTimeoutSpy.mockClear();
+    await mosaic({ ...config, requestTimeoutMs: 45_000 }).sandbox.create({
+      image: 'python:3.12-slim',
+      timeout: 600_000,
+    });
+    expect(setTimeoutSpy.mock.calls.some(([, ms]) => ms === 45_000)).toBe(true);
+    expect(setTimeoutSpy.mock.calls.some(([, ms]) => ms === 600_000)).toBe(false);
   });
 });

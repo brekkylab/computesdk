@@ -44,6 +44,8 @@ To call Promigence directly from your own code with your own credentials, use th
 
 `pause()`/`resume()` preserve memory. `snapshot.create()` now captures a running sandbox's rootfs and memory while keeping the source running, and reports ended background execs in `metadata.backgroundExecsKilled`. This exception matters even though `capabilities.memory` is `true`: do not assume every background exec survives capture. Restore with `snapshotId`.
 
+Lifetime: a sandbox's `timeout` counts running time (paused time doesn't count). Without one, your account's default applies, and no sandbox runs past your account's session limit (`me().limits.max_session_s`). The declared maximum is the hour every account gets; set `lifetimePlan: 'dedicated'` to declare Dedicated's 24 hours. A `timeout` is sent as given either way. `extendLifetime(ms)` adds `ms` to the sandbox's current timeout, so its deadline moves `ms` later; Promigence rejects one past the session limit. `getExpiresAt()` returns the current deadline, read fresh (`null` when there is none).
+
 ## Installation & Setup
 
 ```bash
@@ -107,12 +109,16 @@ interface PromigenceConfig {
   snapshot?: string;
   /** Sandbox lifetime in milliseconds when create() sets none; also the bound on a command that sets none */
   timeout?: number;
-  /** Size of a sandbox created from an image: 'xsmall', 'small', 'medium', 'large-16', 'large', 'xlarge' or '2xlarge' */
+  /** Size of a sandbox created from an image: 'xsmall', 'small', 'small-6', 'medium', 'large-16', 'large', 'xlarge' or '2xlarge' */
   tier?: string;
   /** 'start' (the default) or 'compute' (long, memory-heavy jobs on the larger tiers) */
   optimizeFor?: 'start' | 'compute';
   /** A client from @promigence/sdk to use instead of one built from apiKey and apiUrl */
   client?: PromigenceClient;
+  /** Snapshot to boot per standard sizeClass when create() names no image or snapshot; default: the csdk-node22-* snapshots */
+  sizeSnapshots?: Partial<Record<'xs' | 'sm' | 'md' | 'lg' | 'xl' | '2xl' | '3xl', string>>;
+  /** 'pay-as-you-go' or 'dedicated': declares that plan's maximum lifetime */
+  lifetimePlan?: 'pay-as-you-go' | 'dedicated';
 }
 ```
 
@@ -124,20 +130,23 @@ interface PromigenceConfig {
 
 ## Standard sizes
 
-`create({ sizeClass })` picks the Promigence tier for a [standard size](../reference/sizes.md). Promigence publishes a shape for three tiers (no fixed disk is listed), and each one serves the largest standard size it meets:
+`create({ sizeClass })` picks the Promigence tier for a [standard size](../reference/sizes.md). Promigence lists eight tiers on its [pricing page](https://www.promigence.ai/pricing) and each tier's disk in [templates.json](https://www.promigence.ai/templates.json); each standard size gets the smallest tier that is that size:
 
 | sizeClass | Tier | Promigence shape |
 |---|---|---|
-| `md` | `small` | 2 vCPU, 4 GiB |
-| `lg` | `medium` | 4 vCPU, 16 GiB |
-| `xl` | `large` | 8 vCPU, 32 GiB |
+| `xs` | `xsmall` | 1 vCPU, 1 GiB, 10 GiB disk |
+| `md` | `small` | 2 vCPU, 4 GiB, 10 GiB disk |
+| `lg` | `medium` | 4 vCPU, 16 GiB, 20 GiB disk |
+| `xl` | `large-16` | 8 vCPU, 16 GiB, 40 GiB disk |
+| `2xl` | `xlarge` | 16 vCPU, 32 GiB, 80 GiB disk |
+| `3xl` | `2xlarge` | 32 vCPU, 64 GiB, 160 GiB disk |
 
-`xs`, `sm`, `2xl` and `3xl` return `unknown`: the tiers `xsmall`, `large-16`, `xlarge` and `2xlarge` exist, but Promigence publishes no vCPU or memory for them.
+`sm` (1 vCPU, 2 GiB) is `unsupported`: the only 1-vCPU tier, `xsmall`, has 1 GiB. `small-6` (2 vCPU, 6 GiB) and `large` (8 vCPU, 32 GiB) are not a standard size's smallest tier; pass `tier` without `sizeClass` to use them.
 
-A tier is chosen only when a sandbox is built from an image, so pass `image` with `sizeClass`. Without `image` or a snapshot, `md` starts the built-in base snapshot, which is `small`, while `lg` and `xl` return `requires-build`. A snapshot keeps the tier it was built at, so `sizeClass` with `templateId`, `snapshotId` or the `snapshot` config is `unsupported`. `sizeClass` together with `tier` (or a CPU or memory field) throws `InstanceSizeError` with code `conflict`.
+A tier is chosen only when a sandbox is built from an image. With `image`, `sizeClass` builds it at the tier above. Without `image` or a snapshot, `md` starts the built-in base snapshot, which is `small`, and every other size boots a snapshot of `node:22` built at its tier: `csdk-node22-1cpu-1gb` (xs), `csdk-node22-4cpu-16gb` (lg), `csdk-node22-8cpu-16gb` (xl), `csdk-node22-16cpu-32gb` (2xl) and `csdk-node22-32cpu-64gb` (3xl). A snapshot belongs to one organization, so build them in each account with `node scripts/provider-setup.mjs promigence` (add `--verify` to boot each one and check its CPUs and memory). Set `sizeSnapshots` to boot other snapshots per size; an empty name makes that size `requires-build`. A snapshot keeps the tier it was built at, so `sizeClass` with `templateId`, `snapshotId` or the `snapshot` config is `unsupported`. `sizeClass` together with `tier` (or a CPU or memory field) throws `InstanceSizeError` with code `conflict`.
 
 ```typescript
-const sandbox = await compute.instances.create({ image: 'python:3.12', sizeClass: 'lg' }); // tier 'medium'
+const sandbox = await compute.instances.create({ image: 'python:3.12', sizeClass: 'lg' }); // tier 'medium' (4 vCPU, 16 GiB)
 ```
 
 ## Supported features

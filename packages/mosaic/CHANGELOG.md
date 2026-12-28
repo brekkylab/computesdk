@@ -1,5 +1,97 @@
 # @computesdk/mosaic
 
+## 0.1.47
+
+### Patch Changes
+
+- computesdk@4.1.37
+- @computesdk/provider@2.1.43
+
+## 0.1.46
+
+### Patch Changes
+
+- Updated dependencies [9ba7047]
+  - computesdk@4.1.36
+  - @computesdk/provider@2.1.42
+
+## 0.1.45
+
+### Patch Changes
+
+- Updated dependencies [6bbe60d]
+  - computesdk@4.1.35
+  - @computesdk/provider@2.1.41
+
+## 0.1.44
+
+### Patch Changes
+
+- Updated dependencies [30b0f74]
+  - computesdk@4.1.34
+  - @computesdk/provider@2.1.40
+
+## 0.1.43
+
+### Patch Changes
+
+- 15f3940: Return long (detached) commands once the command exits, even when it leaves background processes running. Previously a command such as `nohup worker & echo started` with a timeout of 60s or more waited until its timeout.
+
+## 0.1.42
+
+### Patch Changes
+
+- e3e15cd: Forward `CreateInstanceOptions.timeout` as `max_lifetime_seconds` on `POST /v1/sandboxes` so Mosaic enforces caller-specified sandbox deadlines even while commands remain active, without shortening the create HTTP wait below the caller's timeout or `requestTimeoutMs`.
+- e3e15cd: Implement persistent volume CRUD (`volume.create`, `volume.get`, `volume.list`, `volume.delete`) and unified `CreateInstanceOptions.volumes` mount forwarding in `@computesdk/mosaic`.
+
+## 0.1.41
+
+### Patch Changes
+
+- Updated dependencies [4319ef7]
+  - computesdk@4.1.33
+  - @computesdk/provider@2.1.39
+
+## 0.1.40
+
+### Patch Changes
+
+- dcf0a6e: - Run long `runCommand` calls (`timeout >= 60_000` ms, non-background) via Mosaic's durable process API (`POST /v1/sandboxes/{id}/processes` + polling `/logs` and `/processes/{id}`) with idempotent starts, OS-agnostic stdin EOF, bounded transient-error retries, best-effort post-start cleanup, and `/exec` fallback when detached start is refused.
+  - Add `RequestQueue` with opt-in `requestQueuePolicy: 'exec-first'`, abort-while-queued handling, microtask slot reservation, and `diagnostics_channel` telemetry.
+  - Support direct OCI image boot on `POST /v1/sandboxes` (`options.image` with `:`, `/`, or `@` -> `{ image }` with 210s default timeout and `sizeClass` support; bare names stay on `snapshot_id`).
+  - Route all guest-served filesystem roots (`/workspace`, `/tmp`, `/app`, `/opt`, `/mnt`, `/home/*`, `/shared/*`) through Mosaic's native files API with in-place 6 MiB append writes, native `exists()`, idempotent `remove()`, `/workspace` root guard, and `0700` `/tmp` staging + null-delimited `readdir` shell fallbacks.
+
+## 0.1.39
+
+### Patch Changes
+
+- Updated dependencies [47a8b0a]
+  - computesdk@4.1.32
+  - @computesdk/provider@2.1.38
+
+## 0.1.38
+
+### Patch Changes
+
+- computesdk@4.1.31
+- @computesdk/provider@2.1.37
+
+## 0.1.37
+
+### Patch Changes
+
+- Updated dependencies [a0cef93]
+  - computesdk@4.1.30
+  - @computesdk/provider@2.1.36
+
+## 0.1.36
+
+### Patch Changes
+
+- Updated dependencies [1458aba]
+  - computesdk@4.1.29
+  - @computesdk/provider@2.1.35
+
 ## 0.1.35
 
 ### Patch Changes

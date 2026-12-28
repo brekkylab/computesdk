@@ -1,5 +1,97 @@
 # @computesdk/agentcore
 
+## 0.1.49
+
+### Patch Changes
+
+- Updated dependencies [96b37b4]
+  - @computesdk/aws@1.0.38
+
+## 0.1.48
+
+### Patch Changes
+
+- @computesdk/aws@1.0.37
+
+## 0.1.47
+
+### Patch Changes
+
+- Updated dependencies [9ba7047]
+  - @computesdk/aws@1.0.36
+
+## 0.1.46
+
+### Patch Changes
+
+- Updated dependencies [6bbe60d]
+  - @computesdk/aws@1.0.35
+
+## 0.1.45
+
+### Patch Changes
+
+- @computesdk/aws@1.0.34
+
+## 0.1.44
+
+### Patch Changes
+
+- Updated dependencies [1e8149c]
+  - @computesdk/aws@1.0.33
+
+## 0.1.43
+
+### Patch Changes
+
+- @computesdk/aws@1.0.32
+
+## 0.1.42
+
+### Patch Changes
+
+- Updated dependencies [6329d59]
+  - @computesdk/aws@1.0.31
+
+## 0.1.41
+
+### Patch Changes
+
+- Updated dependencies [d6a8a47]
+  - @computesdk/aws@1.0.30
+
+## 0.1.40
+
+### Patch Changes
+
+- @computesdk/aws@1.0.29
+
+## 0.1.39
+
+### Patch Changes
+
+- @computesdk/aws@1.0.28
+
+## 0.1.38
+
+### Patch Changes
+
+- Updated dependencies [82c36a8]
+  - @computesdk/aws@1.0.27
+
+## 0.1.37
+
+### Patch Changes
+
+- @computesdk/aws@1.0.26
+
+## 0.1.36
+
+### Patch Changes
+
+- Updated dependencies [655484d]
+  - @computesdk/aws@1.0.25
+
 ## 0.1.35
 
 ### Patch Changes

@@ -20,9 +20,6 @@ layout:
     visible: true
   actions:
     visible: true
-tags:
-  - tag: benchmarked
-    primary: true
 ---
 
 # Runloop
@@ -87,6 +84,10 @@ interface RunloopConfig {
   timeout?: number;
 }
 ```
+
+## Lifetime
+
+Create `timeout` becomes the devbox's `keep_alive_time_seconds`, after which Runloop shuts it down: 30 minutes when unset, 48 hours at most. It cannot be lengthened later, so `extendLifetime` is not available.
 
 ## Standard sizes
 

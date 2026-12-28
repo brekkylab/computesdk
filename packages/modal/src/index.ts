@@ -2,13 +2,18 @@
  * Modal Provider - Factory-based Implementation
  */
 
-import { defineProvider, escapeShellArg, resolveVolumeRef, isUnifiedVolumeMounts, withVolumeSettle, InstanceSizeError } from '@computesdk/provider';
+import { defineProvider, escapeShellArg, resolveVolumeRef, isUnifiedVolumeMounts, withVolumeSettle } from '@computesdk/provider';
 
 import type { CommandResult, InstanceInfo, CreateInstanceOptions, FileEntry, RunCommandOptions } from '@computesdk/provider';
 
-import { ModalClient, NotFoundError, SandboxFilesystemNotFoundError } from 'modal';
+import { InvalidError, ModalClient, NotFoundError, SandboxFilesystemNotFoundError, TimeoutError as ModalTimeoutError } from 'modal';
 import type { Sandbox, App, Image, SandboxCreateParams } from 'modal';
 import { createHash } from 'node:crypto';
+import { modalCommandLimit, modalGpus, modalLifetime, modalMetadata, modalRegions, modalSizes, resolveSandboxRuntime } from './metadata';
+import type { ModalConfig } from './metadata';
+
+export { modalMetadata };
+export type { ModalConfig };
 
 type ModalNativeSandbox = Sandbox;
 
@@ -16,14 +21,14 @@ type ModalNativeSandbox = Sandbox;
 const DEFAULT_IMAGE = 'node:22';
 const DEFAULT_APP_NAME = 'computesdk-modal';
 const DEFAULT_DAEMON_SSE_PORT = 38989;
-const DEFAULT_MODAL_CPU_REQUEST = 0.125;
-// The gVisor CPU quota uses physical cores, with two vCPUs per core.
-const GVISOR_VCPUS_PER_CORE = 2;
-/** Sandbox disk cannot be resized: the VM rootfs is a fixed 512 GiB (gVisor's default quota is the same). */
-const MODAL_SANDBOX_DISK_MIB = 512 * 1024;
 
-function resolveSandboxRuntime(options: Pick<SandboxCreateParams, 'runtime' | 'gpu'>): NonNullable<SandboxCreateParams['runtime']> {
-  return options.runtime ?? (options.gpu ? 'gvisor' : 'vm');
+/**
+ * Modal rejects a `timeoutMs` that isn't a whole number of seconds, on create
+ * and on exec. Round up so a caller's millisecond deadline (a job's remaining
+ * budget, say) still runs instead of failing before it starts.
+ */
+function wholeSeconds(ms: number | undefined): number | undefined {
+  return ms === undefined ? undefined : Math.ceil(ms / 1000) * 1000;
 }
 
 function mergeExposedPorts(primary?: number[], fallback?: number[], daemonSsePort?: number | false): number[] {
@@ -33,14 +38,22 @@ function mergeExposedPorts(primary?: number[], fallback?: number[], daemonSsePor
   return Array.from(new Set(merged.filter((port) => Number.isInteger(port) && port > 0 && port <= 65535)));
 }
 
-async function loadImage(client: ModalClient, app: App, sourceId: string | undefined): Promise<Image> {
+/**
+ * `image` is a registry reference (`python:3.12`), so it skips the image-id
+ * lookup: `fromId` only answers Modal image ids, and a registry tag would make
+ * it fail one request before falling back. A snapshot or template id keeps the
+ * id-first path so an evicted image can still be rebuilt from its tag.
+ */
+async function loadImage(client: ModalClient, app: App, source: { id?: string; image?: string }): Promise<Image> {
   let image: Image;
-  if (sourceId) {
+  if (source.id) {
     try {
-      image = await client.images.fromId(sourceId);
+      image = await client.images.fromId(source.id);
     } catch {
-      image = client.images.fromRegistry(sourceId);
+      image = client.images.fromRegistry(source.id);
     }
+  } else if (source.image) {
+    image = client.images.fromRegistry(source.image);
   } else {
     image = client.images.fromRegistry(DEFAULT_IMAGE);
   }
@@ -48,15 +61,7 @@ async function loadImage(client: ModalClient, app: App, sourceId: string | undef
 }
 
 
-export interface ModalConfig {
-  tokenId?: string;
-  tokenSecret?: string;
-  timeout?: number;
-  environment?: string;
-  ports?: number[];
-  daemonSsePort?: number | false;
-  appName?: string;
-}
+
 
 export interface ModalCreateSandboxOptions extends CreateInstanceOptions {
   daemonSsePort?: number | false;
@@ -118,6 +123,8 @@ function sharedResources(config: ModalConfig, appName: string): ModalResources {
 
 interface ModalSandbox {
   instance: ModalNativeSandbox; instanceId: string;
+  /** Lifetime sent on create, in ms; unknown for a sandbox attached by id. */
+  lifetimeMs?: number;
 }
 
 /** The framework-supplied command runner handed to filesystem callbacks. */
@@ -171,41 +178,22 @@ async function resolveSandboxPath(
   return `/${segments.join('/')}`;
 }
 
+/** gRPC RESOURCE_EXHAUSTED (Modal's rate limit), or an error that says it was rate limited. */
+function isRateLimited(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  return /RESOURCE_EXHAUSTED|rate.?limit|too many requests|\b429\b/i.test(error.message);
+}
+
 const _modal = defineProvider<ModalSandbox, ModalInternalConfig>({
   name: 'modal',
-  // https://modal.com/docs/guide/region-selection: Modal's own names are the standard areas.
-  regions: {
-    support: () => ({
-      placement: 'selectable',
-      regions: { 'us-east': ['us-east'], 'us-central': ['us-central'], 'us-south': ['us-south'], 'us-west': ['us-west'], us: ['us'] },
-    }),
-    nativeOptions: region => ({ regions: [region] }),
-  },
-  // Request and limit both equal the profile, so the Sandbox neither gets less
-  // nor bursts past it (Modal's default CPU limit is the request + 16 cores).
-  sizes: (_config, profile, options) => {
-    const native = (options ?? {}) as Partial<SandboxCreateParams>;
-    if (native.memoryLimitMiB !== undefined) {
-      throw new InstanceSizeError('conflict', 'cannot combine sizeClass with Modal memoryLimitMiB');
-    }
-    const experimental = native.experimentalOptions;
-    if (experimental !== null && typeof experimental === 'object' &&
-        experimental.vm_sidecar_memory_reserve_mib !== undefined) {
-      return { status: 'unsupported', reason: 'A VM sidecar memory reserve is carved out of the Sandbox memory, leaving the main VM below the standard size.' };
-    }
-    const isVm = resolveSandboxRuntime(native) === 'vm';
-    // The guest VM gets one vCPU per whole core of the CPU limit. Keep the
-    // default request so CPU usage can burst up to that limit.
-    const cpuLimit = isVm ? profile.vcpus : profile.vcpus / GVISOR_VCPUS_PER_CORE;
-    const cpu = isVm ? DEFAULT_MODAL_CPU_REQUEST : cpuLimit;
-    return {
-      status: 'supported',
-      nativeOptions: { cpu, cpuLimit, memoryMiB: profile.memoryMiB, memoryLimitMiB: profile.memoryMiB },
-      resolved: { vcpus: profile.vcpus, memoryMiB: profile.memoryMiB, diskMiB: MODAL_SANDBOX_DISK_MIB },
-    };
-  },
+  regions: modalRegions,
+  sizes: modalSizes,
+  gpus: modalGpus,
   methods: {
     instances: {
+      lifetime: modalLifetime,
+      // See metadata.ts: exec streams over gRPC; Modal states no exec limit of its own.
+      commandLimit: modalCommandLimit,
       create: async (config: ModalInternalConfig, options?: CreateInstanceOptions) => {
         try {
           const client = config._client;
@@ -220,6 +208,7 @@ const _modal = defineProvider<ModalSandbox, ModalInternalConfig>({
             metadata: _metadata,
             templateId,
             snapshotId,
+            image: optImage,
             sandboxId: _sandboxId,
             namespace: _namespace,
             directory: _directory,
@@ -235,10 +224,15 @@ const _modal = defineProvider<ModalSandbox, ModalInternalConfig>({
           const unifiedVolumes = isUnifiedVolumeMounts(volumes) ? volumes : undefined;
           if (volumes !== undefined && !unifiedVolumes) (providerOptions as any).volumes = volumes;
 
+          // A snapshot or template is a Modal image id and wins over `image`;
+          // `image` is a registry reference for the base root filesystem and,
+          // when neither is given, `loadImage` still falls back to DEFAULT_IMAGE.
+          const imageName = typeof optImage === 'string' && optImage.trim() ? optImage.trim() : undefined;
           const sourceId = snapshotId || templateId;
-          const cacheKey = sourceId ?? DEFAULT_IMAGE;
+          const source = sourceId ? { id: sourceId } : imageName ? { image: imageName } : {};
+          const cacheKey = sourceId || imageName || DEFAULT_IMAGE;
           const promise = cached(config._imageCache, cacheKey, MAX_IMAGE_CACHE_SIZE, () => {
-            const pending = loadImage(client, app, sourceId).catch((err) => {
+            const pending = loadImage(client, app, source).catch((err) => {
               // An evicted or invalidated load must not remove its replacement.
               if (config._imageCache.get(cacheKey) === pending) config._imageCache.delete(cacheKey);
               throw err;
@@ -255,8 +249,11 @@ const _modal = defineProvider<ModalSandbox, ModalInternalConfig>({
           const ports = mergeExposedPorts(optPorts, config.ports, optDaemonSsePort ?? config.daemonSsePort);
           if (ports && ports.length > 0) sandboxOptions.encryptedPorts = ports;
 
-          const timeout = optTimeout ?? config.timeout;
-          if (timeout) sandboxOptions.timeoutMs = timeout;
+          // Absolute lifetime (Modal terminates the Sandbox when it runs out), sent
+          // unchanged; Modal rejects one past its maximum.
+          const configTimeout = config.timeout !== undefined && config.timeout > 0 ? config.timeout : undefined;
+          const lifetimeMs = wholeSeconds(optTimeout ?? configTimeout ?? modalLifetime.defaultMs)!;
+          sandboxOptions.timeoutMs = lifetimeMs;
 
           if (envs && Object.keys(envs).length > 0) sandboxOptions.env = envs;
           if (name) sandboxOptions.name = name;
@@ -278,17 +275,22 @@ const _modal = defineProvider<ModalSandbox, ModalInternalConfig>({
           const sandbox = await client.sandboxes.create(app, image, sandboxOptions);
           const sandboxId = sandbox.sandboxId;
 
-          return { instance: { instance: sandbox, instanceId: sandboxId }, instanceId: sandboxId };
+          return { instance: { instance: sandbox, instanceId: sandboxId, lifetimeMs }, instanceId: sandboxId };
         } catch (error) {
+          // gRPC RESOURCE_EXHAUSTED is Modal's rate limit: a retry-later answer, not a
+          // quota. Keep it recognisable (message and the SDK error as `cause`).
+          if (isRateLimited(error)) {
+            throw Object.assign(new Error(`Modal rate limited the create: ${(error as Error).message}`), { cause: error });
+          }
           if (error instanceof Error) {
             if (error.message.includes('unauthorized') || error.message.includes('credentials')) {
-              throw new Error(`Modal authentication failed. Please provide tokenId and tokenSecret via config or set the MODAL_TOKEN_ID and MODAL_TOKEN_SECRET environment variables.`);
+              throw Object.assign(new Error(`Modal authentication failed. Please provide tokenId and tokenSecret via config or set the MODAL_TOKEN_ID and MODAL_TOKEN_SECRET environment variables.`), { cause: error });
             }
             if (error.message.includes('quota') || error.message.includes('limit')) {
-              throw new Error(`Modal quota exceeded. Please check your usage at https://modal.com/`);
+              throw Object.assign(new Error(`Modal quota exceeded. Please check your usage at https://modal.com/`), { cause: error });
             }
           }
-          throw new Error(`Failed to create Modal sandbox: ${error instanceof Error ? error.message : String(error)}`);
+          throw Object.assign(new Error(`Failed to create Modal sandbox: ${error instanceof Error ? error.message : String(error)}`), { cause: error });
         }
       },
 
@@ -327,7 +329,7 @@ const _modal = defineProvider<ModalSandbox, ModalInternalConfig>({
             fullCommand = `${exports} ${fullCommand}`;
           }
 
-          const proc = await modalSandbox.instance.exec(['sh', '-c', fullCommand], { stdout: 'pipe', stderr: 'pipe', timeoutMs: options?.timeout });
+          const proc = await modalSandbox.instance.exec(['sh', '-c', fullCommand], { stdout: 'pipe', stderr: 'pipe', timeoutMs: wholeSeconds(options?.timeout) });
           // Drain both pipes while the command runs, and wait for their EOFs
           // as well as process exit so trailing output is included.
           const [stdout, stderr, exitCode] = await Promise.all([
@@ -337,7 +339,11 @@ const _modal = defineProvider<ModalSandbox, ModalInternalConfig>({
           ]);
           return { stdout, stderr, exitCode, durationMs: Date.now() - startTime };
         } catch (error) {
-          return { stdout: '', stderr: error instanceof Error ? error.message : String(error), exitCode: 127, durationMs: Date.now() - startTime };
+          // The command outlived its timeout: a command outcome, reported as a shell's `timeout` would.
+          if (options?.timeout !== undefined && error instanceof ModalTimeoutError) {
+            return { stdout: '', stderr: `Command timed out after ${options.timeout}ms`, exitCode: 124, durationMs: Date.now() - startTime };
+          }
+          throw Object.assign(new Error(`Modal runCommand failed: ${error instanceof Error ? error.message : String(error)}`), { cause: error });
         }
       },
 
@@ -353,7 +359,8 @@ const _modal = defineProvider<ModalSandbox, ModalInternalConfig>({
           provider: 'modal',
           status,
           createdAt: new Date(),
-          timeout: 300000,
+          // Configured lifetime; 0 when unknown (a sandbox attached by id).
+          timeout: modalSandbox.lifetimeMs ?? 0,
           metadata: { modalSandboxId: modalSandbox.instanceId, realModalImplementation: true, runtime: 'node' }
         };
       },
@@ -367,7 +374,7 @@ const _modal = defineProvider<ModalSandbox, ModalInternalConfig>({
           if (options.protocol) { const urlObj = new URL(url); urlObj.protocol = options.protocol + ':'; url = urlObj.toString(); }
           return url;
         } catch (error) {
-          throw new Error(`Failed to get Modal tunnel URL for port ${options.port}: ${error instanceof Error ? error.message : String(error)}`);
+          throw Object.assign(new Error(`Failed to get Modal tunnel URL for port ${options.port}: ${error instanceof Error ? error.message : String(error)}`), { cause: error });
         }
       },
 
@@ -468,8 +475,16 @@ const _modal = defineProvider<ModalSandbox, ModalInternalConfig>({
 
     volume: {
       create: async (config: ModalInternalConfig, options) => {
-        const volume = await config._client.volumes.fromName(options.name, { createIfMissing: true });
-        return { name: options.name, native: volume };
+        try {
+          const volume = await config._client.volumes.fromName(options.name, { createIfMissing: true, version: 2 });
+          return { name: options.name, native: volume };
+        } catch (error) {
+          if (error instanceof InvalidError && error.message.includes('has version v1')) {
+            const message = `Modal volume '${options.name}' already exists as a v1 volume. Use volume.get('${options.name}') or mount it by name instead.`;
+            throw Object.assign(new Error(message), { cause: error });
+          }
+          throw error;
+        }
       },
       get: async (config: ModalInternalConfig, name: string) => {
         try {

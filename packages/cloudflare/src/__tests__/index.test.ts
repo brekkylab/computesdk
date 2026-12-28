@@ -201,9 +201,12 @@ describe('Cloudflare direct mode', () => {
       45_000
     );
 
-    const invalid = await created.runCommand('true', { timeout: 900_001 });
-    expect(invalid.exitCode).toBe(127);
-    expect(invalid.stderr).toContain('no greater than 900000');
+    await created.runCommand('true', { timeout: 3_600_000 });
+    expect(sandbox.exec).toHaveBeenLastCalledWith(
+      ['sh', '-lc', 'true'],
+      undefined,
+      900_000
+    );
   });
 
   it('rejects invalid provider execution timeouts', async () => {
@@ -627,16 +630,13 @@ describe('Cloudflare remote bridge mode', () => {
         sandboxApiKey: 'secret',
       });
       const created = await provider.sandbox.create();
-      const result = await created.runCommand('echo partial');
-
-      expect(result.exitCode).toBe(127);
-      expect(result.stderr).toContain('without an exit event');
+      await expect(created.runCommand('echo partial')).rejects.toThrow(/Cloudflare runCommand failed: .*without an exit event/);
     } finally {
       vi.unstubAllGlobals();
     }
   });
 
-  it('maps bridge request failures to command errors', async () => {
+  it('throws bridge request failures instead of a fake exit code', async () => {
     const fetchMock = vi
       .fn()
       .mockResolvedValueOnce(bridgeCreateResponse())
@@ -649,10 +649,9 @@ describe('Cloudflare remote bridge mode', () => {
         sandboxApiKey: 'secret',
       });
       const created = await provider.sandbox.create();
-      const result = await created.runCommand('node -v');
-
-      expect(result.exitCode).toBe(127);
-      expect(result.stderr).toContain('boom');
+      const run = created.runCommand('node -v');
+      await expect(run).rejects.toThrow(/Cloudflare runCommand failed: .*boom/);
+      await expect(run).rejects.toHaveProperty('cause');
     } finally {
       vi.unstubAllGlobals();
     }

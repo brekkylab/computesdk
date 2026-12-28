@@ -6,35 +6,44 @@
  * Uses the official tensorlake npm SDK (0.5.7).
  */
 
-import { Sandbox, SandboxClient, SandboxStatus, OutputMode } from "tensorlake";
+import type { ProcessRuntimeOptions } from '@computesdk/provider';
+import {
+  FilesystemClient,
+  FilesystemNotFoundError,
+  OutputMode,
+  Sandbox,
+  SandboxClient,
+  SandboxStatus,
+} from "tensorlake";
 import type {
   CreateAndConnectOptions,
+  FileSystemMount,
   SandboxClientOptions,
   SandboxInfo,
 } from "tensorlake";
-import { InstanceSizeError, defineProvider, instanceSizeMemoryFloorMiB } from "@computesdk/provider";
+import {
+  defineProvider,
+  isUnifiedVolumeMounts,
+  resolveVolumeRef,
+  withVolumeSettle,
+} from "@computesdk/provider";
 import { streamTensorlakeCommand } from "./streaming";
+import { tensorlakeCommandLimit, tensorlakeLifetimeFor, tensorlakeSizes, tensorlakePauseCapabilities } from "./metadata";
+import type { TensorlakeConfig } from "./metadata";
+
+export { tensorlakeMetadata } from "./metadata";
+export type { TensorlakeConfig } from "./metadata";
 import type {
   CodeResult,
   CommandResult,
   SandboxInfo as ComputeSandboxInfo,
   CreateInstanceOptions,
+  CreateVolumeOptions,
   FileEntry,
+  ListVolumesOptions,
   RunCommandOptions,
+  Volume,
 } from "@computesdk/provider";
-
-export interface TensorlakeConfig {
-  /** Tensorlake API key — falls back to TENSORLAKE_API_KEY environment variable */
-  apiKey?: string;
-  /** Override for the management API base URL */
-  apiUrl?: string;
-  /** Override for the sandbox proxy URL */
-  proxyUrl?: string;
-  /** Default container image for new sandboxes (default: ubuntu-minimal) */
-  image?: string;
-  /** Default timeout in milliseconds for sandboxes */
-  timeout?: number;
-}
 
 export interface TensorlakeSandboxContext {
   config: TensorlakeConfig;
@@ -139,12 +148,7 @@ async function runSh(
       durationMs: Date.now() - startTime,
     };
   } catch (error) {
-    return {
-      stdout: "",
-      stderr: error instanceof Error ? error.message : String(error),
-      exitCode: 127,
-      durationMs: Date.now() - startTime,
-    };
+    throw Object.assign(new Error(`Tensorlake runCommand failed: ${error instanceof Error ? error.message : String(error)}`), { cause: error });
   }
 }
 
@@ -167,11 +171,6 @@ async function resolveSandboxPath(
   return `/${segments.join("/")}`;
 }
 
-/** Root disk pinned for standard sizes: Tensorlake's default and minimum. */
-const SIZE_DISK_MIB = 10240;
-/** Per-sandbox RAM cap, as Tensorlake lists it; xl (16384 MiB) runs just below its profile. */
-const MAX_MEMORY_MIB = 16000;
-const RAM_CAP_NOTE = "Tensorlake caps sandbox RAM at 16000 MB";
 
 function resolveAuth(config: TensorlakeConfig): {
   apiKey: string;
@@ -194,44 +193,65 @@ function resolveAuth(config: TensorlakeConfig): {
   return { apiKey, apiUrl };
 }
 
-export const tensorlake = defineProvider<
+function filesystemClient(config: TensorlakeConfig): FilesystemClient {
+  const { apiKey, apiUrl } = resolveAuth(config);
+  return new FilesystemClient({ apiKey, apiUrl });
+}
+
+function isFilesystemNotFound(error: unknown): boolean {
+  return (
+    error instanceof FilesystemNotFoundError ||
+    (error instanceof Error && error.name === "FilesystemNotFoundError")
+  );
+}
+
+function resolveFileSystemId(volume: string | Volume): string {
+  const ref = resolveVolumeRef(volume);
+  const id = ref.name ?? ref.id;
+  if (!id) {
+    throw new Error("Tensorlake volume reference requires a name or id");
+  }
+  return id;
+}
+
+const MOUNT_SETTLE_POLLS = 150; // 150 * 0.2s = 30s
+
+function normalizeMountPath(path: string): string {
+  return `/${path.split("/").filter((s) => s && s !== ".").join("/")}`;
+}
+
+/** Tensorlake applies runtime attach/detach asynchronously on the dataplane;
+ *  wait until the guest mount table reflects the change before returning. */
+async function waitForMountState(
+  ctx: TensorlakeSandboxContext,
+  mountPath: string,
+  expectedMounted: boolean,
+): Promise<void> {
+  const normalized = normalizeMountPath(mountPath);
+  const check = expectedMounted
+    ? 'mountpoint -q "$1" 2>/dev/null || grep -qsF " $1 " /proc/mounts'
+    : '! mountpoint -q "$1" 2>/dev/null && ! grep -qsF " $1 " /proc/mounts';
+  const script = `i=0; while [ "$i" -lt ${MOUNT_SETTLE_POLLS} ]; do ${check} && exit 0; sleep 0.2; i=$((i+1)); done; exit 1`;
+  const result = await ctx.sandbox.run("sh", {
+    args: ["-c", script, "_", normalized],
+  });
+  if (result.exitCode !== 0) {
+    throw new Error(
+      `Tensorlake volume ${expectedMounted ? "mount" : "unmount"} at ${normalized} did not settle`,
+    );
+  }
+}
+
+export const tensorlake = (config: TensorlakeConfig & ProcessRuntimeOptions = {}) => defineProvider<
   TensorlakeSandboxContext,
   TensorlakeConfig
 >({
   name: "tensorlake",
-  // Tensorlake takes arbitrary whole-vCPU `cpus` and `memoryMb` (1024–8192
-  // MiB per vCPU, at most 16000 MB per sandbox) plus `diskMb`, so xs–lg boot
-  // their exact profile and xl boots 8 vCPU / 16000 MB, all with a 10240 MiB disk.
-  sizes: (_config, profile, options) => {
-    for (const field of ["diskMb", "ephemeralDiskMb"] as const) {
-      if (options?.[field] !== undefined) {
-        throw new InstanceSizeError("conflict", `cannot combine sizeClass with ${field}`);
-      }
-    }
-    if (options?.snapshotId) {
-      return {
-        status: "unsupported",
-        reason: "A Tensorlake memory snapshot restore keeps the snapshot's CPU and memory; standard sizes apply to fresh creates only.",
-      };
-    }
-    // The RAM cap applies to every class; a capped class is still offered while
-    // its RAM stays within the standard 10% memory tolerance (xl: 16000 of 16384).
-    if (Math.min(profile.memoryMiB, MAX_MEMORY_MIB) < instanceSizeMemoryFloorMiB(profile)) {
-      return {
-        status: "unsupported",
-        reason: `${RAM_CAP_NOTE}; ${profile.sizeClass} needs ${profile.memoryMiB} MiB.`,
-      };
-    }
-    const memoryMiB = Math.min(profile.memoryMiB, MAX_MEMORY_MIB);
-    return {
-      status: "supported",
-      nativeOptions: { cpus: profile.vcpus, memoryMb: memoryMiB, diskMb: SIZE_DISK_MIB },
-      resolved: { vcpus: profile.vcpus, memoryMiB, diskMiB: SIZE_DISK_MIB },
-      ...(memoryMiB < profile.memoryMiB ? { belowStandard: RAM_CAP_NOTE } : {}),
-    };
-  },
+  sizes: tensorlakeSizes,
   methods: {
     instances: {
+      lifetime: tensorlakeLifetimeFor(config),
+      commandLimit: tensorlakeCommandLimit,
       create: async (
         config: TensorlakeConfig,
         options?: CreateInstanceOptions,
@@ -251,6 +271,23 @@ export const tensorlake = defineProvider<
             ? `computesdk-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
             : undefined);
 
+        const unifiedVolumes = isUnifiedVolumeMounts(options?.volumes)
+          ? options.volumes
+          : undefined;
+        const nativeFileSystems = (
+          options as { fileSystems?: FileSystemMount[] } | undefined
+        )?.fileSystems;
+        const fileSystems: FileSystemMount[] | undefined = unifiedVolumes
+          ? [
+              ...(nativeFileSystems ?? []),
+              ...unifiedVolumes.map((m) => ({
+                fileSystemId: resolveFileSystemId(m.volume),
+                mountPath: m.mountPath,
+                ...(m.readOnly ? { readOnly: true } : {}),
+              })),
+            ]
+          : nativeFileSystems;
+
         const params: CreateAndConnectOptions & Partial<SandboxClientOptions> = {
           ...(image && { image }),
           ...(timeoutSecs && { timeoutSecs }),
@@ -259,6 +296,7 @@ export const tensorlake = defineProvider<
           ...(diskMb && { diskMb }),
           ...(name && { name }),
           ...(options?.snapshotId && { snapshotId: options.snapshotId }),
+          ...(fileSystems && fileSystems.length > 0 && { fileSystems }),
           proxyUrl: config.proxyUrl,
           apiKey,
           apiUrl,
@@ -301,11 +339,11 @@ export const tensorlake = defineProvider<
               `Get your API key from https://app.tensorlake.ai`,
           );
         }
-        throw new Error(
+        throw Object.assign(new Error(
           `Failed to create Tensorlake sandbox: ${
             error instanceof Error ? error.message : String(error)
           }`,
-        );
+        ), { cause: error });
       },
 
       getById: async (config: TensorlakeConfig, sandboxId: string) => {
@@ -400,12 +438,7 @@ export const tensorlake = defineProvider<
               workingDir,
             });
           } catch (error) {
-            return {
-              stdout: "",
-              stderr: error instanceof Error ? error.message : String(error),
-              exitCode: 127,
-              durationMs: Date.now() - startTime,
-            };
+            throw Object.assign(new Error(`Tensorlake runCommand failed: ${error instanceof Error ? error.message : String(error)}`), { cause: error });
           }
           return {
             stdout: "",
@@ -443,8 +476,7 @@ export const tensorlake = defineProvider<
             status:
               info.status === SandboxStatus.RUNNING ? "running" : "stopped",
             createdAt: info.createdAt || new Date(),
-            timeout:
-              info.timeoutSecs != null ? info.timeoutSecs * 1000 : 300_000,
+            timeout: info.timeoutSecs ? info.timeoutSecs * 1000 : 0,
             metadata: {},
           };
         } catch {
@@ -453,7 +485,7 @@ export const tensorlake = defineProvider<
             provider: "tensorlake",
             status: "running",
             createdAt: new Date(),
-            timeout: 300_000,
+            timeout: 0,
             metadata: {},
           };
         }
@@ -608,10 +640,112 @@ export const tensorlake = defineProvider<
       resume: async (ctx: TensorlakeSandboxContext): Promise<void> => {
         await ctx.sandbox.resume();
       },
-      pauseCapabilities: { memory: true, createOptions: { ephemeral: false } },
+      pauseCapabilities: tensorlakePauseCapabilities,
+
+      attachVolume: async (
+        ctx: TensorlakeSandboxContext,
+        volume: string | Volume,
+        mountPath: string,
+      ): Promise<void> => {
+        const fileSystemId = resolveFileSystemId(volume);
+        // Validate the filesystem exists before asking the dataplane to mount it;
+        // a missing name is accepted by the API and then terminates the sandbox.
+        await filesystemClient(ctx.config).get(fileSystemId);
+        await ctx.sandbox.attachFileSystem(fileSystemId, mountPath);
+        try {
+          await waitForMountState(ctx, mountPath, true);
+        } catch (error) {
+          await ctx.sandbox.detachFileSystem(mountPath).catch(() => {});
+          throw error;
+        }
+      },
+
+      detachVolume: async (
+        ctx: TensorlakeSandboxContext,
+        volume: string | Volume,
+        mountPath?: string,
+      ): Promise<void> => {
+        let targetPath = mountPath;
+        if (!targetPath) {
+          const target = resolveFileSystemId(volume);
+          const mounted = await ctx.sandbox.listFileSystems();
+          const matches = mounted.filter((m) => m.fileSystemId === target);
+          if (matches.length > 1) {
+            throw new Error(
+              "Multiple matching Tensorlake mounts; provide mountPath to detach one.",
+            );
+          }
+          targetPath = matches[0]?.mountPath;
+        }
+        if (!targetPath) return;
+        await ctx.sandbox.detachFileSystem(targetPath);
+        await waitForMountState(ctx, targetPath, false);
+      },
 
       getInstance: (ctx: TensorlakeSandboxContext): TensorlakeSandboxContext =>
         ctx,
+    },
+
+    volume: {
+      create: async (
+        config: TensorlakeConfig,
+        options: CreateVolumeOptions,
+      ): Promise<Volume> => {
+        const client = filesystemClient(config);
+        const region =
+          typeof options.region === "string" ? options.region : undefined;
+        const fs = await client.create(
+          options.name,
+          region ? { region } : undefined,
+        );
+        return { id: fs.name, name: fs.name, native: fs };
+      },
+
+      get: async (
+        config: TensorlakeConfig,
+        idOrName: string,
+      ): Promise<Volume | null> => {
+        const client = filesystemClient(config);
+        try {
+          const fs = await client.get(idOrName);
+          return { id: fs.name, name: fs.name, native: fs };
+        } catch (error) {
+          if (isFilesystemNotFound(error)) return null;
+          throw error;
+        }
+      },
+
+      list: async (
+        config: TensorlakeConfig,
+        options?: ListVolumesOptions,
+      ): Promise<Volume[]> => {
+        const client = filesystemClient(config);
+        const all = (await client.list()).filter(
+          (fs) => (fs.kind || "filesystem") === "filesystem",
+        );
+        const sliced =
+          options?.limit !== undefined ? all.slice(0, options.limit) : all;
+        return sliced.map((fs) => ({
+          id: fs.name,
+          name: fs.name,
+          native: fs,
+        }));
+      },
+
+      delete: async (
+        config: TensorlakeConfig,
+        idOrName: string,
+      ): Promise<void> => {
+        const client = filesystemClient(config);
+        try {
+          // Verify `idOrName` is a TLFS filesystem (not a Git repository) before
+          // deleting: Tensorlake's delete endpoint accepts any repository kind.
+          await client.get(idOrName);
+          await withVolumeSettle(() => client.delete(idOrName));
+        } catch (error) {
+          if (!isFilesystemNotFound(error)) throw error;
+        }
+      },
     },
 
     snapshot: {
@@ -661,6 +795,6 @@ export const tensorlake = defineProvider<
       },
     },
   },
-});
+})(config);
 
 export type { TensorlakeSandboxContext as TensorlakeSandbox };

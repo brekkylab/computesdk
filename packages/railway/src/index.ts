@@ -15,7 +15,12 @@ import {
   SandboxFileNotFoundError,
   SandboxNotFoundError,
 } from 'railway';
-import { InstanceSizeError, defineProvider, escapeShellArg } from '@computesdk/provider';
+import { defineProvider, escapeShellArg } from '@computesdk/provider';
+import { railwayCommandLimit, railwayLifetime, railwayRegions, railwaySizes } from './metadata';
+import type { RailwayConfig } from './metadata';
+
+export { railwayMetadata } from './metadata';
+export type { RailwayConfig } from './metadata';
 
 import type { CommandResult, RunCommandOptions, InstanceInfo } from '@computesdk/provider';
 import type { CreateInstanceOptions, FileEntry, Snapshot } from 'computesdk';
@@ -28,15 +33,6 @@ type CommandRunner = (
   options?: RunCommandOptions
 ) => Promise<CommandResult>;
 
-/**
- * Railway-specific configuration options
- */
-export interface RailwayConfig {
-  /** Railway API token - falls back to the RAILWAY_API_TOKEN environment variable */
-  token?: string;
-  /** Railway environment ID - falls back to the RAILWAY_ENVIRONMENT_ID environment variable */
-  environmentId?: string;
-}
 
 /** Native Railway resource overrides, applied when the sandbox is created. */
 export interface RailwayResources {
@@ -60,19 +56,6 @@ function validateResources(resources: Record<string, unknown>): RailwayResources
   return validated;
 }
 
-/**
- * Railway's largest listed per-sandbox size (Pro: 24 vCPU / 24 GB). Older Pro
- * limits (32 vCPU / 32 GB) are legacy; Enterprise maxima are set per agreement
- * and not listed.
- * https://docs.railway.com/sandboxes#sandbox-size
- */
-const MAX_VCPUS = 24;
-const MAX_MEMORY_GB = 24;
-
-/** MiB to the decimal GB `resources.memoryGB` takes. */
-function mibToDecimalGB(mib: number): number {
-  return (mib * 1024 * 1024) / 1e9;
-}
 
 /** Options accepted by the Railway SDK's create/connect/list calls. */
 interface RailwayClientOptions {
@@ -392,29 +375,12 @@ async function withFilesRetry<T>(operation: () => Promise<T>): Promise<T> {
 
 export const railway = defineProvider<RailwaySandbox, RailwayConfig>({
   name: 'railway',
-  regions: {
-    support: (_config, options) => options?.snapshotId
-      ? { placement: 'unknown', regions: {}, reason: 'Railway checkpoint restores run in their source region.' }
-      : { placement: 'selectable', regions: { 'us-west': ['us-west2'], 'us-east': ['us-east4-eqdc4a'] } },
-    nativeOptions: region => ({ region }),
-  },
-  // `resources` takes arbitrary vCPU / decimal-GB values on fresh and checkpoint
-  // creates alike, up to the plan maximum, so each size maps to its exact profile.
-  sizes: (_config, profile, options) => {
-    if (options?.resources !== undefined) {
-      throw new InstanceSizeError('conflict', 'cannot combine sizeClass with native Railway resources');
-    }
-    const memoryGB = mibToDecimalGB(profile.memoryMiB);
-    if (profile.vcpus > MAX_VCPUS || memoryGB > MAX_MEMORY_GB) {
-      return {
-        status: 'unsupported',
-        reason: `Railway's largest listed sandbox size is ${MAX_VCPUS} vCPU / ${MAX_MEMORY_GB} GB (Pro), below ${profile.vcpus} vCPU / ${profile.memoryMiB} MiB.`,
-      };
-    }
-    return { status: 'supported', nativeOptions: { resources: { cpu: profile.vcpus, memoryGB } } };
-  },
+  regions: railwayRegions,
+  sizes: railwaySizes,
   methods: {
     instances: {
+      lifetime: railwayLifetime,
+      commandLimit: railwayCommandLimit,
       create: async (config: RailwayConfig, options?: CreateInstanceOptions) => {
         const client = resolveClientOptions(config);
 
@@ -437,9 +403,9 @@ export const railway = defineProvider<RailwaySandbox, RailwayConfig>({
 
           return { instance: sandbox, instanceId: sandbox.id };
         } catch (error) {
-          throw new Error(
+          throw Object.assign(new Error(
             `Failed to create Railway sandbox: ${error instanceof Error ? error.message : String(error)}`
-          );
+          ), { cause: error });
         }
       },
 
@@ -491,16 +457,10 @@ export const railway = defineProvider<RailwaySandbox, RailwayConfig>({
         command: string,
         options?: RunCommandOptions
       ): Promise<CommandResult> => {
-        const startTime = Date.now();
         try {
           return await execCommand(sandbox, composeCommand(command, options), options);
         } catch (error) {
-          return {
-            stdout: '',
-            stderr: error instanceof Error ? error.message : String(error),
-            exitCode: 127,
-            durationMs: Date.now() - startTime,
-          };
+          throw Object.assign(new Error(`Railway runCommand failed: ${error instanceof Error ? error.message : String(error)}`), { cause: error });
         }
       },
 

@@ -9,43 +9,28 @@ import {
 } from '@daytona/sdk/v2';
 import type { CreateSandboxOptions } from '@daytona/sdk/v2';
 import { resolveVolumeRef, isUnifiedVolumeMounts, withVolumeSettle, errorText } from '@computesdk/provider';
-import { defineProvider, escapeShellArg, InstanceSizeError, TIMEOUT_EXIT_CODE } from '@computesdk/provider';
+import { defineProvider, escapeShellArg, extendFromNowMs, lifetimeSeconds, TIMEOUT_EXIT_CODE } from '@computesdk/provider';
 
 import type {
-  CommandResult, InstanceInfo, CreateInstanceOptions, FileEntry, RunCommandOptions, InstanceSizeClass,
+  CommandResult, InstanceInfo, CreateInstanceOptions, FileEntry, ProcessRuntimeOptions, RunCommandOptions,
 } from '@computesdk/provider';
+import {
+  DEFAULT_LIFETIME_S,
+  daytonaCommandLimit,
+  daytonaLifetimeFor,
+  daytonaMetadata,
+  daytonaRegions,
+  daytonaSizes,
+  daytonaV0Metadata,
+  daytonaPauseCapabilities,
+} from './metadata';
+import type { DaytonaConfig, DaytonaLifetimePlan } from './metadata';
 
-/**
- * Daytona-specific configuration options
- */
-export interface DaytonaConfig {
-  /** Daytona API key - if not provided, will fallback to DAYTONA_API_KEY environment variable */
-  apiKey?: string;
-  /** Default runtime environment (e.g. 'python', 'node'); unused on Daytona v2, which boots images */
-  runtime?: string;
-  /** Sandbox lifetime in milliseconds (v2 `lifecyclePolicy.timeoutSeconds`) */
-  timeout?: number;
-  /** Registry image (e.g. 'node:22') built and booted for a `sizeClass` create without an `image`; defaults to the Daytona platform image */
-  sizeImage?: string;
-}
-
-/** Daytona v2's per-sandbox plan maximum (https://www.daytona.com/docs/limits). */
-const DAYTONA_MAX_VCPUS = 64;
-const DAYTONA_MAX_MEMORY_GIB = 128;
-
-/** Disk (GiB) the ComputeSDK platform requests for each Daytona size. */
-const DAYTONA_SIZE_DISK_GIB: Readonly<Partial<Record<InstanceSizeClass, number>>> = Object.freeze({
-  sm: 10,
-  md: 20,
-  lg: 40,
-});
+export { daytonaMetadata, daytonaV0Metadata };
+export type { DaytonaConfig, DaytonaLifetimePlan };
 
 /** Pause/resume can outlast the SDK's default wait. */
 const LIFECYCLE_TIMEOUT_S = 300;
-
-/** v2's default and maximum sandbox lifetime (https://www.daytona.com/docs/linux-sandboxes). */
-const DEFAULT_LIFETIME_S = 300;
-const MAX_LIFETIME_S = 86_400;
 
 /** Options `createFromSnapshot` accepts; the restore keeps the snapshot's resources, env and volumes. */
 const SNAPSHOT_CREATE_KEYS = new Set([
@@ -88,6 +73,12 @@ function isNotFound(err: unknown): boolean {
     || /not found|no such file/i.test(errorText(err));
 }
 
+/** A registry image build, optionally replacing the image's entrypoint (e.g. `['sleep', 'infinity']`). */
+function imageBuild(ref: string, entrypoint?: readonly string[]): ImageBuilder {
+  const image = ImageBuilder.fromRegistry(ref);
+  return entrypoint ? image.entrypoint(...entrypoint) : image;
+}
+
 function client(config: DaytonaConfig): DaytonaV2Client {
   const apiKey = config.apiKey || (typeof process !== 'undefined' && process.env?.DAYTONA_API_KEY) || undefined;
   return new Daytona({ apiKey }).v2;
@@ -99,46 +90,23 @@ async function collect<T>(items: AsyncIterable<T>): Promise<T[]> {
   return out;
 }
 
+/** `lifecyclePolicy.timeoutAt`, read fresh; null when the sandbox reports no deadline. */
+async function daytonaTimeoutAt(sandbox: DaytonaSandbox): Promise<Date | null> {
+  await sandbox.refreshData();
+  const timeoutAt = sandbox.lifecyclePolicy?.timeoutAt;
+  if (!timeoutAt) return null;
+  const deadline = Date.parse(timeoutAt);
+  if (Number.isNaN(deadline)) throw new Error(`Daytona reported an unreadable timeoutAt (${timeoutAt})`);
+  return new Date(deadline);
+}
+
 /**
  * Create a Daytona provider instance using the factory pattern
  */
-export const daytona = defineProvider<DaytonaSandbox, DaytonaConfig>({
+export const daytona = (config: DaytonaConfig & ProcessRuntimeOptions) => defineProvider<DaytonaSandbox, DaytonaConfig>({
   name: 'daytona',
-  // https://www.daytona.com/docs/regions: v2's United States region is `us`.
-  regions: {
-    support: () => ({ placement: 'selectable', regions: { us: ['us'] } }),
-    nativeOptions: region => ({ region }),
-  },
-  sizes: (config, profile, options) => {
-    const native = options as Record<string, unknown> | undefined;
-    if (native?.disk !== undefined || native?.gpu !== undefined) {
-      throw new InstanceSizeError('conflict', 'cannot combine sizeClass with native Daytona disk/gpu resources');
-    }
-    if (options?.snapshotId !== undefined || native?.snapshot !== undefined) {
-      return {
-        status: 'unsupported',
-        reason: 'A Daytona snapshot fixes CPU, memory and disk; drop snapshotId/snapshot to boot the standard size from an image.',
-      };
-    }
-    const memoryGiB = profile.memoryMiB / 1024;
-    if (profile.vcpus > DAYTONA_MAX_VCPUS || memoryGiB > DAYTONA_MAX_MEMORY_GIB) {
-      return {
-        status: 'unsupported',
-        reason: `Daytona sandboxes are limited to ${DAYTONA_MAX_VCPUS} vCPU / ${DAYTONA_MAX_MEMORY_GIB} GiB RAM.`,
-      };
-    }
-    const disk = DAYTONA_SIZE_DISK_GIB[profile.sizeClass];
-    return {
-      status: 'supported',
-      nativeOptions: {
-        ...(native?.image === undefined && options?.templateId === undefined && config.sizeImage !== undefined && { image: config.sizeImage }),
-        resources: { cpu: profile.vcpus, memory: memoryGiB, ...(disk !== undefined && { disk }) },
-      },
-      ...(disk !== undefined && {
-        resolved: { vcpus: profile.vcpus, memoryMiB: profile.memoryMiB, diskMiB: disk * 1024 },
-      }),
-    };
-  },
+  regions: daytonaRegions,
+  sizes: daytonaSizes,
   methods: {
     instances: {
       create: async (config: DaytonaConfig, options?: CreateInstanceOptions) => {
@@ -150,7 +118,10 @@ export const daytona = defineProvider<DaytonaSandbox, DaytonaConfig>({
           );
         }
 
-        const timeout = options?.timeout ?? config.timeout;
+        // Absolute lifetime (`lifecyclePolicy.timeoutSeconds`) on every create path,
+        // snapshot restore included, sent as given.
+        const timeout = options?.timeout
+          ?? (config.timeout !== undefined && config.timeout > 0 ? config.timeout : DEFAULT_LIFETIME_S * 1000);
 
         try {
           const d = client({ ...config, apiKey });
@@ -171,6 +142,7 @@ export const daytona = defineProvider<DaytonaSandbox, DaytonaConfig>({
             runtime: _runtime,
             language: _language,
             image: nativeImage,
+            entrypoint,
             snapshot: nativeSnapshot,
             // Handled by the instance factory; v2 rejects unknown create keys.
             signal: _signal,
@@ -221,11 +193,12 @@ export const daytona = defineProvider<DaytonaSandbox, DaytonaConfig>({
             createOptions.persistent = !ephemeral && !mountsVolumes;
           }
 
-          // The lifetime ends a sandbox after 300s by default (a persistent one pauses).
+          // The lifetime fires `onTimeout`: delete, or pause for a persistent Linux
+          // sandbox (the server's class default). A resume re-arms the full budget.
           // v0 auto-stop kept the disk; a persistent sandbox pauses (resumable via resume()) unless v0 auto-delete was 0.
           const idleAction = createOptions.persistent && autoDeleteInterval !== 0 ? 'pause' : 'delete';
           const policy: Record<string, unknown> = {
-            ...(timeout && { timeoutSeconds: Math.ceil(timeout / 1000) }),
+            timeoutSeconds: lifetimeSeconds(timeout),
             ...(typeof autoStopInterval === 'number' && autoStopInterval > 0 && {
               idleExpirySeconds: autoStopInterval * 60, onIdleTimeout: idleAction,
             }),
@@ -236,6 +209,12 @@ export const daytona = defineProvider<DaytonaSandbox, DaytonaConfig>({
           // v2 snapshots (memory + disk) boot through createFromSnapshot;
           // templates are registered v2 images, the successor of v0 snapshots.
           // A native `image` is a registry ref (as on v0), which v2 only boots via a build.
+          if (entrypoint !== undefined && (!nativeImage || templateId || snapshot)) {
+            throw new Error('entrypoint applies only to an image boot');
+          }
+          if (entrypoint !== undefined && (!Array.isArray(entrypoint) || entrypoint.length === 0 || !entrypoint.every((a) => typeof a === 'string'))) {
+            throw new Error('entrypoint must be a non-empty array of strings');
+          }
           if (snapshot) {
             const rejected = Object.keys(createOptions).filter((k) => !SNAPSHOT_CREATE_KEYS.has(k));
             if (rejected.length > 0) {
@@ -245,7 +224,7 @@ export const daytona = defineProvider<DaytonaSandbox, DaytonaConfig>({
           const session = snapshot
             ? await d.createFromSnapshot(snapshot, createOptions as any)
             : nativeImage && !templateId
-              ? await d.createFromBuild(ImageBuilder.fromRegistry(nativeImage), createOptions as any)
+              ? await d.createFromBuild(imageBuild(nativeImage, entrypoint), createOptions as any)
               : await d.create(templateId || undefined, createOptions as CreateSandboxOptions);
 
           // Named or keyed creates can return an existing sandbox.
@@ -263,14 +242,14 @@ export const daytona = defineProvider<DaytonaSandbox, DaytonaConfig>({
           return { instance: session, instanceId: session.id };
         } catch (error) {
           if (error instanceof AuthenticationError) {
-            throw new Error(`Daytona authentication failed. Please check your DAYTONA_API_KEY environment variable (${error.message})`);
+            throw Object.assign(new Error(`Daytona authentication failed. Please check your DAYTONA_API_KEY environment variable (${error.message})`), { cause: error });
           }
           if (error instanceof LimitExceededError) {
             const { limit, current, max } = error as LimitExceededError & { limit?: string; current?: number; max?: number };
             const detail = limit ? ` (${limit}: ${current ?? '?'} of ${max ?? '?'})` : '';
-            throw new Error(`Daytona organization limit reached${detail}: ${error.message}`);
+            throw Object.assign(new Error(`Daytona organization limit reached${detail}: ${error.message}`), { cause: error });
           }
-          throw new Error(`Failed to create Daytona sandbox: ${error instanceof Error ? error.message : String(error)}`);
+          throw Object.assign(new Error(`Failed to create Daytona sandbox: ${error instanceof Error ? error.message : String(error)}`), { cause: error });
         }
       },
 
@@ -313,7 +292,7 @@ export const daytona = defineProvider<DaytonaSandbox, DaytonaConfig>({
             ...(options?.cwd && { cwd: options.cwd }),
             ...(env && { env }),
             // Server-side deadline: the sandbox kills the process tree, as v0 did.
-            ...(options?.timeout !== undefined && { executionTimeoutSeconds: Math.max(1, Math.ceil(options.timeout / 1000)) }),
+            ...(options?.timeout !== undefined && { executionTimeoutSeconds: lifetimeSeconds(options.timeout) }),
           });
           if (result.reason === 'timed_out') {
             return {
@@ -340,8 +319,9 @@ export const daytona = defineProvider<DaytonaSandbox, DaytonaConfig>({
           id: sandbox.id,
           provider: 'daytona',
           status: state === 'error' ? 'error' : ['stopped', 'paused', 'destroyed'].includes(state) ? 'stopped' : 'running',
-          createdAt: new Date(),
-          timeout: 300000,
+          createdAt: sandbox.createdAt ? new Date(sandbox.createdAt) : new Date(),
+          // The lifetime budget the sandbox runs under (re-armed on extend and resume).
+          timeout: (sandbox.lifecyclePolicy?.timeoutSeconds ?? 0) * 1000,
           metadata: { daytonaSandboxId: sandbox.id, state }
         };
       },
@@ -411,9 +391,19 @@ export const daytona = defineProvider<DaytonaSandbox, DaytonaConfig>({
       resume: async (sandbox: DaytonaSandbox): Promise<void> => {
         await sandbox.resume({ timeoutSeconds: LIFECYCLE_TIMEOUT_S });
       },
-      pauseCapabilities: { memory: true },
+      pauseCapabilities: daytonaPauseCapabilities,
 
-      lifetime: { defaultMs: DEFAULT_LIFETIME_S * 1000, maxMs: MAX_LIFETIME_S * 1000 },
+      lifetime: daytonaLifetimeFor(config),
+      commandLimit: daytonaCommandLimit,
+      // `timeoutSeconds` re-anchors the deadline from now (SDK v2/Sandbox.d.ts updateLifecyclePolicy),
+      // so it gets what's left until `lifecyclePolicy.timeoutAt` (read fresh; v2/types.d.ts
+      // SandboxLifecycle) plus `ms`. A sandbox reporting no deadline is left as it is.
+      extendLifetime: async (sandbox: DaytonaSandbox, ms: number): Promise<void> => {
+        const deadline = await daytonaTimeoutAt(sandbox);
+        if (!deadline) return;
+        await sandbox.updateLifecyclePolicy({ timeoutSeconds: lifetimeSeconds(extendFromNowMs(deadline.getTime(), ms)) });
+      },
+      getExpiresAt: (sandbox: DaytonaSandbox) => daytonaTimeoutAt(sandbox),
     },
 
     // v2 snapshots capture memory and disk of a running sandbox.
@@ -509,4 +499,7 @@ export const daytona = defineProvider<DaytonaSandbox, DaytonaConfig>({
       },
     }
   }
-});
+})(config);
+
+export { daytonaV0 } from './v0';
+export type { DaytonaV0Config } from './v0';

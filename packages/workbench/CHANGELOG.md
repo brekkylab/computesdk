@@ -1,5 +1,669 @@
 # @computesdk/workbench
 
+## 34.0.12
+
+### Patch Changes
+
+- Updated dependencies [24f2d0e]
+  - computesdk@4.2.1
+  - @computesdk/agentuity@0.0.51
+  - @computesdk/beam@0.3.47
+  - @computesdk/blaxel@1.6.64
+  - @computesdk/boat@1.0.27
+  - @computesdk/cloudflare@2.1.35
+  - @computesdk/codesandbox@1.5.92
+  - @computesdk/collimate@0.1.40
+  - @computesdk/daytona@1.7.82
+  - @computesdk/e2b@1.7.95
+  - @computesdk/freestyle@0.2.42
+  - @computesdk/gcp@0.1.33
+  - @computesdk/hopx@0.2.67
+  - @computesdk/isorun@0.1.43
+  - @computesdk/just-bash@0.4.54
+  - @computesdk/k8s@0.2.44
+  - @computesdk/lelantos@0.2.43
+  - @computesdk/microsandbox@0.1.49
+  - @computesdk/modal@1.9.53
+  - @computesdk/namespace@1.6.63
+  - @computesdk/northflank@1.1.43
+  - @computesdk/novita@0.0.38
+  - @computesdk/provider@2.1.48
+  - @computesdk/runloop@1.3.95
+  - @computesdk/secure-exec@0.1.50
+  - @computesdk/sprites@0.2.5
+  - @computesdk/tenki@0.1.48
+  - @computesdk/upstash@0.3.54
+  - @computesdk/vercel@1.7.75
+  - @computesdk/cloud-run@0.1.49
+
+## 34.0.11
+
+### Patch Changes
+
+- Updated dependencies [1d795be]
+  - computesdk@4.2.0
+  - @computesdk/agentuity@0.0.51
+  - @computesdk/beam@0.3.47
+  - @computesdk/blaxel@1.6.64
+  - @computesdk/boat@1.0.27
+  - @computesdk/cloudflare@2.1.35
+  - @computesdk/codesandbox@1.5.92
+  - @computesdk/collimate@0.1.40
+  - @computesdk/daytona@1.7.82
+  - @computesdk/e2b@1.7.95
+  - @computesdk/freestyle@0.2.42
+  - @computesdk/gcp@0.1.33
+  - @computesdk/hopx@0.2.67
+  - @computesdk/isorun@0.1.43
+  - @computesdk/just-bash@0.4.54
+  - @computesdk/k8s@0.2.44
+  - @computesdk/lelantos@0.2.43
+  - @computesdk/microsandbox@0.1.49
+  - @computesdk/modal@1.9.53
+  - @computesdk/namespace@1.6.63
+  - @computesdk/northflank@1.1.43
+  - @computesdk/novita@0.0.38
+  - @computesdk/provider@2.1.47
+  - @computesdk/runloop@1.3.95
+  - @computesdk/secure-exec@0.1.50
+  - @computesdk/sprites@0.2.5
+  - @computesdk/tenki@0.1.48
+  - @computesdk/upstash@0.3.54
+  - @computesdk/vercel@1.7.75
+  - @computesdk/cloud-run@0.1.49
+
+## 34.0.10
+
+### Patch Changes
+
+- Updated dependencies [c742c3c]
+  - computesdk@4.1.40
+  - @computesdk/provider@2.1.46
+  - @computesdk/agentuity@0.0.51
+  - @computesdk/beam@0.3.47
+  - @computesdk/blaxel@1.6.64
+  - @computesdk/boat@1.0.27
+  - @computesdk/cloudflare@2.1.35
+  - @computesdk/codesandbox@1.5.92
+  - @computesdk/collimate@0.1.40
+  - @computesdk/daytona@1.7.82
+  - @computesdk/e2b@1.7.95
+  - @computesdk/freestyle@0.2.42
+  - @computesdk/gcp@0.1.33
+  - @computesdk/hopx@0.2.67
+  - @computesdk/isorun@0.1.43
+  - @computesdk/just-bash@0.4.54
+  - @computesdk/k8s@0.2.44
+  - @computesdk/lelantos@0.2.43
+  - @computesdk/microsandbox@0.1.49
+  - @computesdk/modal@1.9.53
+  - @computesdk/namespace@1.6.63
+  - @computesdk/northflank@1.1.43
+  - @computesdk/novita@0.0.38
+  - @computesdk/runloop@1.3.95
+  - @computesdk/secure-exec@0.1.50
+  - @computesdk/sprites@0.2.5
+  - @computesdk/tenki@0.1.48
+  - @computesdk/upstash@0.3.54
+  - @computesdk/vercel@1.7.75
+  - @computesdk/cloud-run@0.1.49
+
+## 34.0.9
+
+### Patch Changes
+
+- Updated dependencies [8f589e5]
+- Updated dependencies [70490b6]
+- Updated dependencies [ff04748]
+  - @computesdk/provider@2.1.45
+  - computesdk@4.1.39
+  - @computesdk/agentuity@0.0.51
+  - @computesdk/beam@0.3.47
+  - @computesdk/blaxel@1.6.64
+  - @computesdk/boat@1.0.27
+  - @computesdk/cloudflare@2.1.35
+  - @computesdk/codesandbox@1.5.92
+  - @computesdk/collimate@0.1.40
+  - @computesdk/daytona@1.7.82
+  - @computesdk/e2b@1.7.95
+  - @computesdk/freestyle@0.2.42
+  - @computesdk/gcp@0.1.33
+  - @computesdk/hopx@0.2.67
+  - @computesdk/isorun@0.1.43
+  - @computesdk/just-bash@0.4.54
+  - @computesdk/k8s@0.2.44
+  - @computesdk/lelantos@0.2.43
+  - @computesdk/microsandbox@0.1.49
+  - @computesdk/modal@1.9.53
+  - @computesdk/namespace@1.6.63
+  - @computesdk/northflank@1.1.43
+  - @computesdk/novita@0.0.38
+  - @computesdk/runloop@1.3.95
+  - @computesdk/secure-exec@0.1.50
+  - @computesdk/sprites@0.2.5
+  - @computesdk/tenki@0.1.48
+  - @computesdk/upstash@0.3.54
+  - @computesdk/vercel@1.7.75
+  - @computesdk/cloud-run@0.1.49
+
+## 34.0.8
+
+### Patch Changes
+
+- Updated dependencies [34e2008]
+  - computesdk@4.1.38
+  - @computesdk/agentuity@0.0.51
+  - @computesdk/beam@0.3.47
+  - @computesdk/blaxel@1.6.64
+  - @computesdk/boat@1.0.27
+  - @computesdk/cloudflare@2.1.35
+  - @computesdk/codesandbox@1.5.92
+  - @computesdk/collimate@0.1.40
+  - @computesdk/daytona@1.7.82
+  - @computesdk/e2b@1.7.95
+  - @computesdk/freestyle@0.2.42
+  - @computesdk/gcp@0.1.33
+  - @computesdk/hopx@0.2.67
+  - @computesdk/isorun@0.1.43
+  - @computesdk/just-bash@0.4.54
+  - @computesdk/k8s@0.2.44
+  - @computesdk/lelantos@0.2.43
+  - @computesdk/microsandbox@0.1.49
+  - @computesdk/modal@1.9.53
+  - @computesdk/namespace@1.6.63
+  - @computesdk/northflank@1.1.43
+  - @computesdk/novita@0.0.38
+  - @computesdk/provider@2.1.44
+  - @computesdk/runloop@1.3.95
+  - @computesdk/secure-exec@0.1.50
+  - @computesdk/sprites@0.2.5
+  - @computesdk/tenki@0.1.48
+  - @computesdk/upstash@0.3.54
+  - @computesdk/vercel@1.7.75
+  - @computesdk/cloud-run@0.1.49
+
+## 34.0.7
+
+### Patch Changes
+
+- Updated dependencies [96b37b4]
+- Updated dependencies [f13124e]
+- Updated dependencies [858d91b]
+- Updated dependencies [3ac0665]
+- Updated dependencies [858d91b]
+  - @computesdk/tenki@0.1.48
+  - @computesdk/sprites@0.2.5
+
+## 34.0.6
+
+### Patch Changes
+
+- Updated dependencies [4d95bcb]
+- Updated dependencies [fb8ac5d]
+  - @computesdk/cmd@0.4.3
+  - @computesdk/microsandbox@0.1.49
+  - computesdk@4.1.37
+  - @computesdk/provider@2.1.43
+  - @computesdk/agentuity@0.0.51
+  - @computesdk/beam@0.3.47
+  - @computesdk/blaxel@1.6.64
+  - @computesdk/boat@1.0.27
+  - @computesdk/cloudflare@2.1.35
+  - @computesdk/codesandbox@1.5.92
+  - @computesdk/collimate@0.1.40
+  - @computesdk/daytona@1.7.82
+  - @computesdk/e2b@1.7.95
+  - @computesdk/freestyle@0.2.42
+  - @computesdk/gcp@0.1.33
+  - @computesdk/hopx@0.2.67
+  - @computesdk/isorun@0.1.43
+  - @computesdk/just-bash@0.4.54
+  - @computesdk/k8s@0.2.44
+  - @computesdk/lelantos@0.2.43
+  - @computesdk/modal@1.9.53
+  - @computesdk/namespace@1.6.63
+  - @computesdk/northflank@1.1.43
+  - @computesdk/novita@0.0.38
+  - @computesdk/runloop@1.3.95
+  - @computesdk/secure-exec@0.1.50
+  - @computesdk/sprites@0.2.4
+  - @computesdk/tenki@0.1.47
+  - @computesdk/upstash@0.3.54
+  - @computesdk/vercel@1.7.75
+  - @computesdk/cloud-run@0.1.49
+
+## 34.0.5
+
+### Patch Changes
+
+- Updated dependencies [dc98d11]
+- Updated dependencies [9ba7047]
+  - @computesdk/e2b@1.7.94
+  - @computesdk/modal@1.9.52
+  - @computesdk/vercel@1.7.74
+  - @computesdk/daytona@1.7.81
+  - @computesdk/freestyle@0.2.41
+  - @computesdk/runloop@1.3.94
+  - @computesdk/beam@0.3.46
+  - @computesdk/namespace@1.6.62
+  - @computesdk/codesandbox@1.5.91
+  - @computesdk/cloudflare@2.1.34
+  - @computesdk/gcp@0.1.32
+  - computesdk@4.1.36
+  - @computesdk/blaxel@1.6.63
+  - @computesdk/hopx@0.2.66
+  - @computesdk/sprites@0.2.3
+  - @computesdk/upstash@0.3.53
+  - @computesdk/cloud-run@0.1.48
+  - @computesdk/agentuity@0.0.50
+  - @computesdk/boat@1.0.26
+  - @computesdk/collimate@0.1.39
+  - @computesdk/isorun@0.1.42
+  - @computesdk/just-bash@0.4.53
+  - @computesdk/k8s@0.2.43
+  - @computesdk/lelantos@0.2.42
+  - @computesdk/microsandbox@0.1.48
+  - @computesdk/northflank@1.1.42
+  - @computesdk/novita@0.0.37
+  - @computesdk/provider@2.1.42
+  - @computesdk/secure-exec@0.1.49
+  - @computesdk/tenki@0.1.46
+
+## 34.0.4
+
+### Patch Changes
+
+- Updated dependencies [3fb6f88]
+  - @computesdk/modal@1.9.51
+
+## 34.0.3
+
+### Patch Changes
+
+- Updated dependencies [6bbe60d]
+- Updated dependencies [6bbe60d]
+- Updated dependencies [6bbe60d]
+- Updated dependencies [6bbe60d]
+- Updated dependencies [6bbe60d]
+- Updated dependencies [6bbe60d]
+- Updated dependencies [6bbe60d]
+- Updated dependencies [6bbe60d]
+- Updated dependencies [6bbe60d]
+- Updated dependencies [6bbe60d]
+- Updated dependencies [6bbe60d]
+- Updated dependencies [6bbe60d]
+- Updated dependencies [6bbe60d]
+- Updated dependencies [6bbe60d]
+- Updated dependencies [6bbe60d]
+- Updated dependencies [6bbe60d]
+- Updated dependencies [6bbe60d]
+  - @computesdk/beam@0.3.45
+  - @computesdk/blaxel@1.6.62
+  - @computesdk/boat@1.0.25
+  - @computesdk/daytona@1.7.80
+  - @computesdk/e2b@1.7.93
+  - @computesdk/freestyle@0.2.40
+  - @computesdk/hopx@0.2.65
+  - @computesdk/isorun@0.1.41
+  - @computesdk/k8s@0.2.42
+  - @computesdk/lelantos@0.2.41
+  - computesdk@4.1.35
+  - @computesdk/provider@2.1.41
+  - @computesdk/novita@0.0.36
+  - @computesdk/runloop@1.3.93
+  - @computesdk/sprites@0.2.2
+  - @computesdk/tenki@0.1.45
+  - @computesdk/upstash@0.3.52
+  - @computesdk/vercel@1.7.73
+  - @computesdk/agentuity@0.0.49
+  - @computesdk/cloudflare@2.1.33
+  - @computesdk/codesandbox@1.5.90
+  - @computesdk/collimate@0.1.38
+  - @computesdk/gcp@0.1.31
+  - @computesdk/just-bash@0.4.52
+  - @computesdk/microsandbox@0.1.47
+  - @computesdk/modal@1.9.50
+  - @computesdk/namespace@1.6.61
+  - @computesdk/northflank@1.1.41
+  - @computesdk/secure-exec@0.1.48
+  - @computesdk/cloud-run@0.1.47
+
+## 34.0.2
+
+### Patch Changes
+
+- Updated dependencies [30b0f74]
+- Updated dependencies [2244a31]
+  - computesdk@4.1.34
+  - @computesdk/freestyle@0.2.39
+  - @computesdk/tenki@0.1.44
+  - @computesdk/agentuity@0.0.48
+  - @computesdk/beam@0.3.44
+  - @computesdk/blaxel@1.6.61
+  - @computesdk/boat@1.0.24
+  - @computesdk/cloudflare@2.1.32
+  - @computesdk/codesandbox@1.5.89
+  - @computesdk/collimate@0.1.37
+  - @computesdk/daytona@1.7.79
+  - @computesdk/e2b@1.7.92
+  - @computesdk/gcp@0.1.30
+  - @computesdk/hopx@0.2.64
+  - @computesdk/isorun@0.1.40
+  - @computesdk/just-bash@0.4.51
+  - @computesdk/k8s@0.2.41
+  - @computesdk/lelantos@0.2.40
+  - @computesdk/microsandbox@0.1.46
+  - @computesdk/modal@1.9.49
+  - @computesdk/namespace@1.6.60
+  - @computesdk/northflank@1.1.40
+  - @computesdk/novita@0.0.35
+  - @computesdk/provider@2.1.40
+  - @computesdk/runloop@1.3.92
+  - @computesdk/secure-exec@0.1.47
+  - @computesdk/sprites@0.2.1
+  - @computesdk/upstash@0.3.51
+  - @computesdk/vercel@1.7.72
+  - @computesdk/cloud-run@0.1.46
+
+## 34.0.1
+
+### Patch Changes
+
+- Updated dependencies [3a90229]
+  - @computesdk/boat@1.0.23
+  - @computesdk/freestyle@0.2.38
+
+## 34.0.0
+
+### Patch Changes
+
+- Updated dependencies [8f23a1c]
+  - @computesdk/sprites@0.2.0
+
+## 33.0.71
+
+### Patch Changes
+
+- Updated dependencies [cce661f]
+- Updated dependencies [1e8149c]
+- Updated dependencies [dbaa0d3]
+  - @computesdk/e2b@1.7.91
+  - @computesdk/boat@1.0.22
+  - @computesdk/daytona@1.7.78
+  - @computesdk/microsandbox@0.1.45
+
+## 33.0.70
+
+### Patch Changes
+
+- Updated dependencies [4319ef7]
+  - computesdk@4.1.33
+  - @computesdk/provider@2.1.39
+  - @computesdk/blaxel@1.6.60
+  - @computesdk/daytona@1.7.77
+  - @computesdk/e2b@1.7.90
+  - @computesdk/isorun@0.1.39
+  - @computesdk/modal@1.9.48
+  - @computesdk/novita@0.0.34
+  - @computesdk/vercel@1.7.71
+  - @computesdk/agentuity@0.0.47
+  - @computesdk/beam@0.3.43
+  - @computesdk/boat@1.0.21
+  - @computesdk/cloudflare@2.1.31
+  - @computesdk/codesandbox@1.5.88
+  - @computesdk/collimate@0.1.36
+  - @computesdk/freestyle@0.2.37
+  - @computesdk/gcp@0.1.29
+  - @computesdk/hopx@0.2.63
+  - @computesdk/just-bash@0.4.50
+  - @computesdk/k8s@0.2.40
+  - @computesdk/lelantos@0.2.39
+  - @computesdk/microsandbox@0.1.44
+  - @computesdk/namespace@1.6.59
+  - @computesdk/northflank@1.1.39
+  - @computesdk/runloop@1.3.91
+  - @computesdk/secure-exec@0.1.46
+  - @computesdk/sprites@0.1.51
+  - @computesdk/tenki@0.1.43
+  - @computesdk/upstash@0.3.50
+  - @computesdk/cloud-run@0.1.45
+
+## 33.0.69
+
+### Patch Changes
+
+- Updated dependencies [3b01f80]
+  - @computesdk/tenki@0.1.42
+
+## 33.0.68
+
+### Patch Changes
+
+- Updated dependencies [891bd8e]
+- Updated dependencies [19e91d7]
+  - @computesdk/cloudflare@2.1.30
+  - @computesdk/daytona@1.7.76
+
+## 33.0.67
+
+### Patch Changes
+
+- Updated dependencies [6329d59]
+- Updated dependencies [c0cfb8f]
+  - @computesdk/boat@1.0.20
+  - @computesdk/daytona@1.7.75
+  - @computesdk/tenki@0.1.41
+  - @computesdk/upstash@0.3.49
+  - @computesdk/codesandbox@1.5.87
+
+## 33.0.66
+
+### Patch Changes
+
+- Updated dependencies [99f454e]
+- Updated dependencies [916181e]
+- Updated dependencies [1409fac]
+- Updated dependencies [d6a8a47]
+  - @computesdk/e2b@1.7.89
+  - @computesdk/k8s@0.2.39
+  - @computesdk/lelantos@0.2.38
+  - @computesdk/boat@1.0.19
+  - @computesdk/daytona@1.7.74
+  - @computesdk/upstash@0.3.48
+
+## 33.0.65
+
+### Patch Changes
+
+- Updated dependencies [d51ab5d]
+  - @computesdk/upstash@0.3.47
+
+## 33.0.64
+
+### Patch Changes
+
+- Updated dependencies [2df943e]
+  - @computesdk/daytona@1.7.73
+
+## 33.0.63
+
+### Patch Changes
+
+- Updated dependencies [5cd5435]
+- Updated dependencies [5cd5435]
+  - @computesdk/e2b@1.7.88
+  - @computesdk/modal@1.9.47
+
+## 33.0.62
+
+### Patch Changes
+
+- Updated dependencies [ea12174]
+  - @computesdk/daytona@1.7.72
+
+## 33.0.61
+
+### Patch Changes
+
+- Updated dependencies [01a8026]
+- Updated dependencies [47a8b0a]
+  - @computesdk/daytona@1.7.71
+  - computesdk@4.1.32
+  - @computesdk/agentuity@0.0.46
+  - @computesdk/beam@0.3.42
+  - @computesdk/blaxel@1.6.59
+  - @computesdk/boat@1.0.18
+  - @computesdk/cloudflare@2.1.29
+  - @computesdk/codesandbox@1.5.86
+  - @computesdk/collimate@0.1.35
+  - @computesdk/e2b@1.7.87
+  - @computesdk/freestyle@0.2.36
+  - @computesdk/gcp@0.1.28
+  - @computesdk/hopx@0.2.62
+  - @computesdk/isorun@0.1.38
+  - @computesdk/just-bash@0.4.49
+  - @computesdk/k8s@0.2.38
+  - @computesdk/lelantos@0.2.37
+  - @computesdk/microsandbox@0.1.43
+  - @computesdk/modal@1.9.46
+  - @computesdk/namespace@1.6.58
+  - @computesdk/northflank@1.1.38
+  - @computesdk/novita@0.0.33
+  - @computesdk/provider@2.1.38
+  - @computesdk/runloop@1.3.90
+  - @computesdk/secure-exec@0.1.45
+  - @computesdk/sprites@0.1.50
+  - @computesdk/tenki@0.1.40
+  - @computesdk/upstash@0.3.46
+  - @computesdk/vercel@1.7.70
+  - @computesdk/cloud-run@0.1.44
+
+## 33.0.60
+
+### Patch Changes
+
+- Updated dependencies [cc29751]
+  - @computesdk/boat@1.0.17
+  - @computesdk/tenki@0.1.39
+  - computesdk@4.1.31
+  - @computesdk/provider@2.1.37
+  - @computesdk/agentuity@0.0.45
+  - @computesdk/beam@0.3.41
+  - @computesdk/blaxel@1.6.58
+  - @computesdk/cloudflare@2.1.28
+  - @computesdk/codesandbox@1.5.85
+  - @computesdk/collimate@0.1.34
+  - @computesdk/daytona@1.7.70
+  - @computesdk/e2b@1.7.86
+  - @computesdk/freestyle@0.2.35
+  - @computesdk/gcp@0.1.27
+  - @computesdk/hopx@0.2.61
+  - @computesdk/isorun@0.1.37
+  - @computesdk/just-bash@0.4.48
+  - @computesdk/k8s@0.2.37
+  - @computesdk/lelantos@0.2.36
+  - @computesdk/microsandbox@0.1.42
+  - @computesdk/modal@1.9.45
+  - @computesdk/namespace@1.6.57
+  - @computesdk/northflank@1.1.37
+  - @computesdk/novita@0.0.32
+  - @computesdk/runloop@1.3.89
+  - @computesdk/secure-exec@0.1.44
+  - @computesdk/sprites@0.1.49
+  - @computesdk/upstash@0.3.45
+  - @computesdk/vercel@1.7.69
+  - @computesdk/cloud-run@0.1.43
+
+## 33.0.59
+
+### Patch Changes
+
+- Updated dependencies [82c36a8]
+  - @computesdk/tenki@0.1.38
+
+## 33.0.58
+
+### Patch Changes
+
+- Updated dependencies [04d3aec]
+- Updated dependencies [04d3aec]
+- Updated dependencies [a0cef93]
+  - @computesdk/cloudflare@2.1.27
+  - @computesdk/modal@1.9.44
+  - computesdk@4.1.30
+  - @computesdk/agentuity@0.0.44
+  - @computesdk/beam@0.3.40
+  - @computesdk/blaxel@1.6.57
+  - @computesdk/boat@1.0.16
+  - @computesdk/codesandbox@1.5.84
+  - @computesdk/collimate@0.1.33
+  - @computesdk/daytona@1.7.69
+  - @computesdk/e2b@1.7.85
+  - @computesdk/freestyle@0.2.34
+  - @computesdk/gcp@0.1.26
+  - @computesdk/hopx@0.2.60
+  - @computesdk/isorun@0.1.36
+  - @computesdk/just-bash@0.4.47
+  - @computesdk/k8s@0.2.36
+  - @computesdk/lelantos@0.2.35
+  - @computesdk/microsandbox@0.1.41
+  - @computesdk/namespace@1.6.56
+  - @computesdk/northflank@1.1.36
+  - @computesdk/novita@0.0.31
+  - @computesdk/provider@2.1.36
+  - @computesdk/runloop@1.3.88
+  - @computesdk/secure-exec@0.1.43
+  - @computesdk/sprites@0.1.48
+  - @computesdk/tenki@0.1.37
+  - @computesdk/upstash@0.3.44
+  - @computesdk/vercel@1.7.68
+  - @computesdk/cloud-run@0.1.42
+
+## 33.0.57
+
+### Patch Changes
+
+- Updated dependencies [15031d3]
+  - @computesdk/daytona@1.7.68
+
+## 33.0.56
+
+### Patch Changes
+
+- Updated dependencies [1458aba]
+- Updated dependencies [e82afa5]
+- Updated dependencies [655484d]
+  - computesdk@4.1.29
+  - @computesdk/daytona@1.7.67
+  - @computesdk/boat@1.0.15
+  - @computesdk/novita@0.0.30
+  - @computesdk/tenki@0.1.36
+  - @computesdk/agentuity@0.0.43
+  - @computesdk/beam@0.3.39
+  - @computesdk/blaxel@1.6.56
+  - @computesdk/cloudflare@2.1.26
+  - @computesdk/codesandbox@1.5.83
+  - @computesdk/collimate@0.1.32
+  - @computesdk/e2b@1.7.84
+  - @computesdk/freestyle@0.2.33
+  - @computesdk/gcp@0.1.25
+  - @computesdk/hopx@0.2.59
+  - @computesdk/isorun@0.1.35
+  - @computesdk/just-bash@0.4.46
+  - @computesdk/k8s@0.2.35
+  - @computesdk/lelantos@0.2.34
+  - @computesdk/microsandbox@0.1.40
+  - @computesdk/modal@1.9.43
+  - @computesdk/namespace@1.6.55
+  - @computesdk/northflank@1.1.35
+  - @computesdk/provider@2.1.35
+  - @computesdk/runloop@1.3.87
+  - @computesdk/secure-exec@0.1.42
+  - @computesdk/sprites@0.1.47
+  - @computesdk/upstash@0.3.43
+  - @computesdk/vercel@1.7.67
+  - @computesdk/cloud-run@0.1.41
+
 ## 33.0.55
 
 ### Patch Changes

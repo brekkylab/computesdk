@@ -41,12 +41,14 @@ interface DaytonaConfig {
   apiKey?: string;
   /** Unused on Daytona v2, which boots sandboxes from images */
   runtime?: string;
-  /** Sandbox lifetime in milliseconds (Daytona v2 default: 5 minutes, max: 24 hours) */
+  /** Sandbox lifetime in milliseconds (Daytona v2 default: 5 minutes, max: 24 hours on Starter, 48 on Team; sent as given) */
   timeout?: number;
   /** Registry image (e.g. 'node:22') built and booted for a `sizeClass` create without an `image`; defaults to the Daytona platform image */
   sizeImage?: string;
 }
 ```
+
+`instance.extendLifetime(ms)` moves the current deadline `ms` later (whole seconds, sent as given; Daytona rejects a value above the plan maximum). Set `lifetimePlan` (`starter` or `team`) to declare your plan's maximum.
 
 ## Features
 
@@ -120,6 +122,22 @@ const existing = await compute.instances.getById('sandbox-id');
 // Destroy sandbox
 await compute.instances.destroy('sandbox-id');
 ```
+
+## Daytona v0 (`daytona-v0`)
+
+`daytonaV0` places sandboxes on Daytona's v0 platform through the v0 client bundled in `@daytona/sdk` 2.x. Use it next to `daytona` (v2) when v2 has no capacity; the same `DAYTONA_API_KEY` works for both. v0 and v2 sandbox IDs are separate, so get and destroy a sandbox through the provider that created it.
+
+```typescript
+import { daytonaV0 } from '@computesdk/daytona';
+
+const compute = daytonaV0({ apiKey: process.env.DAYTONA_API_KEY });
+const sandbox = await compute.sandbox.create({ sizeClass: 'md', timeout: 30 * 60_000 });
+```
+
+- `sizeClass` covers `xs` to `lg` (v0 caps a sandbox at 4 vCPU / 8 GiB) and boots `sizeImage` (default `node:22`) with those resources. `lg` gets 20 GiB of disk, v0's per-sandbox maximum.
+- `timeout` becomes v0's wall-clock `ttlMinutes`, rounded up to whole minutes.
+- Without `timeout` a v0 sandbox has no wall-clock deadline. `extendLifetime(ms)` moves an existing TTL `ms` later (whole minutes) and does nothing on a sandbox without one.
+- Regions: `us` (sent as v0 `target`).
 
 ## Error Handling
 

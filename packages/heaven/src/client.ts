@@ -1,17 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
-export interface HeavenConfig {
-  /** Heaven API key; falls back to the HEAVEN_API_KEY environment variable. */
-  apiKey?: string;
-  /** Heaven's domain; falls back to HEAVEN_DOMAIN, then `heaven.dev`. */
-  domain?: string;
-  /** Pool new Computers are created in; falls back to HEAVEN_POOL. Needed when the key reaches several pools. */
-  pool?: string;
-  /** Organization, for a credential that belongs to several; falls back to HEAVEN_ORGANIZATION. An API key has one and needs none. */
-  organization?: string;
-  /** How long `create` waits for a Computer to be running, in ms (default 300000). */
-  createTimeoutMs?: number;
-}
+import type { HeavenConfig } from './metadata';
+export type { HeavenConfig } from './metadata';
 
 /** A Computer this provider holds: its name is its ID in every call. */
 export interface HeavenComputer {
@@ -145,12 +135,12 @@ export async function send(config: HeavenConfig, method: 'GET' | 'POST', path: s
 }
 
 /** How many streamed commands and file transfers Heaven runs at once for one account; one more is refused `busy`. */
-const LONG_CALLS = 16;
+const LONG_CALLS = 512;
 
 const places = new Map<string, { free: number; waiting: (() => void)[] }>();
 
 /**
- * Runs a streamed command or a file transfer in one of the account's 16
+ * Runs a streamed command or a file transfer in one of the account's 512
  * places. The rest wait here in order, and each starts the moment one
  * ends, instead of being refused and asking again each second. Another
  * program using the same account can still take a place first; {@link send}

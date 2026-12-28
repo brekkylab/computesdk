@@ -1,0 +1,1062 @@
+/**
+ * @computesdk/codewire — Codewire provider for ComputeSDK.
+ *
+ * Wraps `@codewire/sdk` to map the ComputeSDK provider interface onto
+ * Codewire's hosted Cloud Hypervisor VM (`standard`) and `gvisor` sandboxes.
+ */
+
+import { Codewire, CodewireError, Environment, Sandbox } from '@codewire/sdk';
+import type {
+  CreateEnvironmentRequest,
+  CreatePresetRequest,
+  PresetData,
+  ProjectSpec,
+  SandboxSnapshot,
+} from '@codewire/sdk';
+import {
+  defineProvider,
+  escapeShellArg,
+  lifetimeSeconds,
+  TIMEOUT_EXIT_CODE,
+} from '@computesdk/provider';
+import type {
+  CommandResult,
+  CreateInstanceOptions,
+  CreateTemplateOptions,
+  FileEntry,
+  InstanceInfo,
+  InstanceSizeClass,
+  ListTemplatesOptions,
+  ProcessHandle,
+  RunCommandOptions,
+  StartProcessOptions,
+} from '@computesdk/provider';
+import {
+  DEFAULT_EXEC_TIMEOUT_MS,
+  isCommandTimeoutError,
+  runCodewireCommand,
+  startCodewireProcess,
+  streamCodewireCommand,
+} from './process';
+
+import {
+  CODEWIRE_SIZE_SHAPES,
+  DEFAULT_TTL_SECONDS,
+  codewireLifetime,
+  codewireCommandLimit,
+  codewireMetadata,
+  codewireRegions,
+  codewireSizes,
+  codewirePauseCapabilities,
+} from './metadata';
+import type { CodewireConfig, CodewireIsolationTier } from './metadata';
+
+export { CODEWIRE_SIZE_SHAPES, codewireMetadata };
+export type { CodewireConfig, CodewireIsolationTier };
+
+export interface CodewireSandboxHandle {
+  id: string;
+  orgId: string;
+  apiUrl: string;
+  apiKey: string;
+  client: Codewire;
+  env?: Environment;
+  sandbox?: Sandbox;
+  isolationTier: CodewireIsolationTier;
+  state: string;
+  createdAt: string;
+  cpuMillicores?: number;
+  memoryMb?: number;
+  diskGb?: number;
+}
+
+export interface CodewireSnapshot {
+  id: string;
+  provider: 'codewire';
+  createdAt: Date;
+  metadata?: Record<string, unknown>;
+}
+
+export interface CodewireCreateTemplateOptions extends CreateTemplateOptions {
+  /** Container image reference (e.g. `node:22`, `python:3.12-slim`). Defaults to `workspace`. */
+  image?: string;
+  /** Optional unique preset slug within the organization. */
+  slug?: string;
+  /** Initial working directory inside sandboxes created from this preset. Defaults to `/workspace`. */
+  workingDirectory?: string;
+  /** Default environment variables baked into the preset. */
+  envs?: Record<string, string>;
+  /** Optional install command run during setup. */
+  installCommand?: string;
+  /** Optional startup script run when a sandbox starts. */
+  startupScript?: string;
+  /** Default CPU millicores for sandboxes created from this preset. */
+  cpuMillicores?: number;
+  /** Default memory in MiB for sandboxes created from this preset. */
+  memoryMiB?: number;
+  /** Default disk in GiB for sandboxes created from this preset. */
+  diskGiB?: number;
+  /** Default sandbox TTL in seconds. */
+  defaultTtlSeconds?: number;
+}
+
+export interface CodewireTemplate {
+  id: string;
+  name: string;
+  provider: 'codewire';
+  createdAt: Date;
+  description?: string;
+  slug?: string;
+  official: boolean;
+  image?: string;
+  buildStatus: string;
+  metadata?: Record<string, unknown>;
+}
+
+interface ResolvedContext {
+  client: Codewire;
+  orgId: string;
+  apiUrl: string;
+  apiKey: string;
+}
+
+type ConfigWithContext = CodewireConfig & {
+  __ctxPromise?: Promise<ResolvedContext>;
+};
+
+const DEFAULT_API_URL = 'https://codewire.sh';
+/** How long create waits for a new environment to report running (not its lifetime). */
+const DEFAULT_READY_TIMEOUT_MS = 300_000;
+/** How long snapshot-restore create waits for the restored environment to report running. */
+const DEFAULT_SNAPSHOT_READY_TIMEOUT_MS = 600_000;
+const DESTROY_RETRY_BUDGET_MS = 15_000;
+const DESTROY_INITIAL_BACKOFF_MS = 500;
+const DESTROY_MAX_BACKOFF_MS = 2_000;
+/** Shortest TTL the adapter sends, matching `extendTtl`'s 60 s minimum. */
+const MIN_TTL_SECONDS = 60;
+// `Environment.extendTtl` adds 60..86400 seconds per call (environment.d.ts:90).
+const MIN_TTL_EXTENSION_SECONDS = 60;
+const MAX_TTL_EXTENSION_SECONDS = 86_400;
+/**
+ * The environment's deadline, read fresh: `shutdown_at` (undefined when unreadable). Null for an
+ * environment with no TTL.
+ */
+async function codewireDeadline(handle: CodewireSandboxHandle) {
+  const env = await handle.client.environments.get(handle.id);
+  if (env.ttl_seconds === undefined && !env.shutdown_at) return null;
+  const at = env.shutdown_at ? Date.parse(env.shutdown_at) : NaN;
+  return { env, at: Number.isNaN(at) ? undefined : at };
+}
+const SNAPSHOT_DELETE_RETRY_BUDGET_MS = 60_000;
+const SNAPSHOT_DELETE_INITIAL_BACKOFF_MS = 500;
+const SNAPSHOT_DELETE_MAX_BACKOFF_MS = 3_000;
+const SNAPSHOT_READY_POLL_INTERVAL_MS = 100;
+
+// Reuse resolved organization discovery and Codewire clients across repeated
+// `codewire({ apiKey })` factory calls with identical credentials so callers
+// that create fresh provider instances per operation do not pay an extra
+// `ListOrganizations` round trip on every create.
+const resolvedContextCache = new Map<string, Promise<ResolvedContext>>();
+
+const textEncoder = new TextEncoder();
+const textDecoder = new TextDecoder();
+
+/** The TTL (ms) each created handle was given, for `getInfo().timeout`. */
+const sandboxTimeouts = new WeakMap<CodewireSandboxHandle, number>();
+
+function resolveApiKey(config: CodewireConfig): string {
+  const apiKey = config.apiKey ?? process.env.CODEWIRE_API_KEY;
+  if (!apiKey) {
+    throw new Error(
+      'Missing API key for codewire.\n\n' +
+        'Get your key in your Codewire organization settings.\n' +
+        'Then pass it: codewire({ apiKey: "cw_..." })\n' +
+        'Or set CODEWIRE_API_KEY in your environment.'
+    );
+  }
+  return apiKey;
+}
+
+function resolveApiUrl(config: CodewireConfig): string {
+  return (
+    config.apiUrl ??
+    process.env.CODEWIRE_API_URL ??
+    process.env.CODEWIRE_SERVER_URL ??
+    DEFAULT_API_URL
+  ).replace(/\/+$/, '');
+}
+
+async function discoverOrganizationId(apiUrl: string, apiKey: string): Promise<string> {
+  const client = new Codewire({ apiKey, apiUrl, timeout: 30_000 });
+  try {
+    const orgs = await client.organizations.list();
+    if (orgs.length > 1) {
+      throw new Error(
+        'This Codewire credential belongs to multiple organizations. Set CODEWIRE_ORGANIZATION_ID or pass organizationId.'
+      );
+    }
+    const orgId = orgs[0]?.id;
+    if (!orgId) {
+      throw new Error(
+        'Could not auto-discover a Codewire organization for this API key. Set CODEWIRE_ORGANIZATION_ID or pass organizationId.'
+      );
+    }
+    return orgId;
+  } finally {
+    client.close();
+  }
+}
+
+async function getContext(config: ConfigWithContext): Promise<ResolvedContext> {
+  if (config.__ctxPromise) {
+    return config.__ctxPromise;
+  }
+
+  const apiKey = resolveApiKey(config);
+  const apiUrl = resolveApiUrl(config);
+  const explicitOrgId =
+    config.organizationId ??
+    process.env.CODEWIRE_ORGANIZATION_ID ??
+    process.env.CODEWIRE_ORG_ID;
+  const timeout = config.timeout ?? 120_000;
+  const cacheKey = `${apiUrl}\0${apiKey}\0${explicitOrgId ?? ''}\0${timeout}`;
+
+  let cached = resolvedContextCache.get(cacheKey);
+  if (!cached) {
+    const pending = (async () => {
+      const orgId = explicitOrgId ?? (await discoverOrganizationId(apiUrl, apiKey));
+      const client = new Codewire({
+        apiKey,
+        organizationId: orgId,
+        apiUrl,
+        timeout,
+      });
+      return { client, orgId, apiUrl, apiKey };
+    })().catch((err) => {
+      if (resolvedContextCache.get(cacheKey) === pending) {
+        resolvedContextCache.delete(cacheKey);
+      }
+      if (config.__ctxPromise === pending) {
+        config.__ctxPromise = undefined;
+      }
+      throw err;
+    });
+    resolvedContextCache.set(cacheKey, pending);
+    cached = pending;
+  }
+
+  config.__ctxPromise = cached;
+  return cached;
+}
+
+function isAlreadyDestroyedError(err: unknown): boolean {
+  if (!(err instanceof CodewireError)) {
+    return false;
+  }
+  if (err.status === 404) {
+    return true;
+  }
+  if (err.status === 400 || err.status === 409) {
+    const text = `${err.reason ?? ''} ${err.message}`.toLowerCase();
+    return (
+      text.includes('invalid_state') ||
+      text.includes('destruction is in progress') ||
+      text.includes('already destroying') ||
+      text.includes('already destroyed') ||
+      text.includes('deleting') ||
+      text.includes('deleted')
+    );
+  }
+  return false;
+}
+
+function isTransientDestroyError(err: unknown): boolean {
+  return err instanceof CodewireError && err.status >= 500 && err.status < 600;
+}
+
+function isSnapshotRetryableDeleteError(err: unknown): boolean {
+  const e = err as Error & { status?: number; code?: string; reason?: string };
+  if (e?.status === 409) {
+    return true;
+  }
+  const code = typeof e?.code === 'string' ? e.code.toLowerCase() : '';
+  const reason = typeof e?.reason === 'string' ? e.reason.toLowerCase() : '';
+  if (code === 'failed_precondition' || code === 'already_exists') {
+    return true;
+  }
+  const msg = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
+  if (
+    e?.status === 400 &&
+    (reason.includes('invalid_state') || msg.includes('invalid_state') || msg.includes('capturing'))
+  ) {
+    return true;
+  }
+  return msg.includes('snapshot_in_use') || msg.includes('in use') || msg.includes('invalid_state');
+}
+
+function mapStatus(state: string): 'running' | 'stopped' | 'error' {
+  const normalized = state.toLowerCase();
+  if (normalized === 'running' || normalized === 'environment_state_running') {
+    return 'running';
+  }
+  if (
+    normalized === 'error' ||
+    normalized === 'failed' ||
+    normalized === 'environment_state_error'
+  ) {
+    return 'error';
+  }
+  return 'stopped';
+}
+
+function resolveFilePath(p: string): string {
+  if (p.startsWith('/')) return p;
+  return `/workspace/${p.replace(/^\/+/, '')}`;
+}
+
+function joinPath(dir: string, name: string): string {
+  if (!dir || dir === '/') return `/${name}`;
+  return dir.endsWith('/') ? `${dir}${name}` : `${dir}/${name}`;
+}
+
+function fromEnvironment(ctx: ResolvedContext, env: Environment): CodewireSandboxHandle {
+  return {
+    id: env.id,
+    orgId: ctx.orgId,
+    apiUrl: ctx.apiUrl,
+    apiKey: ctx.apiKey,
+    client: ctx.client,
+    env,
+    isolationTier: env.isolation_tier as CodewireIsolationTier,
+    state: env.state,
+    createdAt: env.created_at,
+    cpuMillicores: env.cpu_millicores,
+    memoryMb: env.memory_mb,
+    diskGb: env.disk_gb,
+  };
+}
+
+function fromSandbox(ctx: ResolvedContext, sandbox: Sandbox): CodewireSandboxHandle {
+  return {
+    ...fromEnvironment(ctx, sandbox.environment),
+    sandbox,
+  };
+}
+
+async function ensureSandbox(handle: CodewireSandboxHandle): Promise<Sandbox> {
+  if (!handle.sandbox) {
+    handle.sandbox = await handle.client.sandboxes.get(handle.id);
+    if (!handle.env) {
+      handle.env = handle.sandbox.environment;
+    }
+  }
+  return handle.sandbox;
+}
+
+function mapPresetToTemplate(preset: PresetData): CodewireTemplate {
+  return {
+    id: preset.id,
+    name: preset.name,
+    provider: 'codewire',
+    createdAt: new Date(preset.created_at),
+    ...(preset.description ? { description: preset.description } : {}),
+    ...(preset.slug ? { slug: preset.slug } : {}),
+    official: preset.official,
+    ...(preset.project_spec.image ? { image: preset.project_spec.image } : {}),
+    buildStatus: preset.build_status,
+    metadata: {
+      slug: preset.slug ?? undefined,
+      official: preset.official,
+      buildStatus: preset.build_status,
+      image: preset.project_spec.image,
+      workingDirectory: preset.project_spec.working_directory,
+      defaultTtlSeconds: preset.default_ttl_seconds ?? undefined,
+    },
+  };
+}
+
+async function waitForStopped(
+  ctx: ResolvedContext,
+  envId: string,
+  timeoutMs: number
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const env = await ctx.client.environments.get(envId);
+    const state = env.state.toLowerCase();
+    if (state === 'stopped') {
+      return;
+    }
+    if (state === 'error' || state === 'deleted' || state === 'destroyed') {
+      throw new Error(`Codewire environment ${envId} entered state ${state} while stopping`);
+    }
+    await new Promise((r) => setTimeout(r, 250));
+  }
+  throw new Error(`Codewire environment ${envId} did not stop within ${timeoutMs}ms`);
+}
+
+async function waitForSnapshotReady(
+  ctx: ResolvedContext,
+  snapshotId: string,
+  timeoutMs: number
+): Promise<SandboxSnapshot> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const snap = await ctx.client.snapshots.get(snapshotId);
+    if (snap.state === 'ready') {
+      return snap;
+    }
+    if (snap.state === 'failed') {
+      throw new Error(`Codewire snapshot ${snapshotId} failed (${snap.failureCode ?? 'unknown'})`);
+    }
+    const remainingMs = deadline - Date.now();
+    if (remainingMs <= 0) {
+      break;
+    }
+    await new Promise((r) => setTimeout(r, Math.min(SNAPSHOT_READY_POLL_INTERVAL_MS, remainingMs)));
+  }
+  throw new Error(`Codewire snapshot ${snapshotId} not ready after ${timeoutMs}ms`);
+}
+
+export const codewire = defineProvider<
+  CodewireSandboxHandle,
+  ConfigWithContext,
+  CodewireTemplate,
+  CodewireSnapshot
+>({
+  name: 'codewire',
+  regions: codewireRegions,
+  sizes: codewireSizes,
+  methods: {
+    instances: {
+      create: async (config: ConfigWithContext, options?: CreateInstanceOptions) => {
+        const ctx = await getContext(config);
+        const raw = (options ?? {}) as CreateInstanceOptions & {
+          size?: InstanceSizeClass;
+          cpuMillicores?: number;
+          diskGiB?: number;
+          isolationTier?: CodewireIsolationTier;
+          ttlSeconds?: number;
+          ports?: number[];
+          readyTimeoutMs?: number;
+        };
+
+        const sizeShape = raw.size ? CODEWIRE_SIZE_SHAPES[raw.size] : undefined;
+
+        const isolationTier: CodewireIsolationTier =
+          raw.isolationTier ?? config.isolationTier ?? 'standard';
+
+        const cpuMillicores =
+          raw.cpuMillicores ??
+          (raw.vcpus !== undefined ? Math.round(raw.vcpus * 1000) : undefined) ??
+          (raw.cpu !== undefined ? Math.round(raw.cpu * 1000) : undefined) ??
+          (raw.cpus !== undefined ? Math.round(raw.cpus * 1000) : undefined) ??
+          (sizeShape ? sizeShape.vcpus * 1000 : undefined) ??
+          config.cpuMillicores;
+
+        const memoryMiB =
+          raw.memoryMiB ??
+          raw.memoryMb ??
+          raw.memMiB ??
+          raw.memory ??
+          sizeShape?.memoryMiB ??
+          config.memoryMiB;
+
+        const diskGiB = raw.diskGiB ?? sizeShape?.diskGiB ?? config.diskGiB;
+
+        const hasExplicitResources =
+          cpuMillicores !== undefined || memoryMiB !== undefined || diskGiB !== undefined;
+
+        // `timeout` is the sandbox lifetime: it becomes the TTL (auto-delete), which
+        // has no documented cap (see codewireLifetime), so any length is sent as is. Readiness
+        // waits its own budget, never the lifetime.
+        const ttlSeconds =
+          raw.ttlSeconds ??
+          (raw.timeout ? Math.max(MIN_TTL_SECONDS, lifetimeSeconds(raw.timeout)) : undefined) ??
+          config.defaultTtlSeconds ??
+          DEFAULT_TTL_SECONDS;
+
+        const sourceSnapshotId =
+          raw.snapshotId ?? (raw as Record<string, unknown>).sourceSnapshotId;
+        const snapshotId =
+          typeof sourceSnapshotId === 'string' && sourceSnapshotId.length > 0
+            ? sourceSnapshotId
+            : undefined;
+
+        const readyTimeoutMs =
+          raw.readyTimeoutMs ??
+          config.readyTimeoutMs ??
+          (snapshotId ? DEFAULT_SNAPSHOT_READY_TIMEOUT_MS : DEFAULT_READY_TIMEOUT_MS);
+
+        // Omit default `workspace` image when restoring from a snapshot or booting a preset,
+        // unless the caller explicitly overrode `image`.
+        const image = raw.image ?? (snapshotId || raw.templateId ? undefined : 'workspace');
+
+        // `Sandboxes.create` does not expose `application_ports`; use `environments.create`
+        // when pre-registering ports at creation time.
+        if (raw.ports && raw.ports.length > 0) {
+          const projectSpec: ProjectSpec = {
+            schema_version: 1,
+            working_directory: '/workspace',
+            ...(image ? { image } : {}),
+            ...(raw.envs ? { environment: raw.envs } : {}),
+            application_ports: raw.ports.map((p) => ({
+              port: p,
+              label: `port-${p}`,
+              access: 'public',
+            })),
+            ...(hasExplicitResources
+              ? {
+                  resources: {
+                    cpu_millicores: cpuMillicores ?? 2000,
+                    memory_mib: BigInt(memoryMiB ?? 8192),
+                    disk_gib: BigInt(diskGiB ?? 120),
+                  },
+                }
+              : {}),
+          };
+
+          const createReq: CreateEnvironmentRequest = {
+            project_spec: projectSpec,
+            ttl_seconds: ttlSeconds,
+            isolation_tier: isolationTier,
+            ...(raw.name ? { name: raw.name } : {}),
+            ...(raw.templateId ? { preset_id: raw.templateId } : {}),
+            ...(snapshotId ? { source_snapshot_id: snapshotId } : {}),
+          };
+
+          // Call without { wait: true } so warm-pool hits (which already return
+          // state === "running" inline) avoid an extra getEnvironment() round trip.
+          const env = await ctx.client.environments.create(createReq);
+          if (env.state !== 'running') {
+            try {
+              await env.waitReady({ timeout: readyTimeoutMs, interval: 250 });
+            } catch (err) {
+              await ctx.client.environments.delete(env.id).catch(() => {});
+              throw err;
+            }
+          }
+
+          const handle = fromEnvironment(ctx, env);
+          sandboxTimeouts.set(handle, ttlSeconds * 1000);
+          return { instance: handle, instanceId: handle.id };
+        }
+
+        // Call with { wait: false } so warm-pool hits (which already return
+        // state === "running" inline) avoid an extra getEnvironment() round trip.
+        const sandbox = await ctx.client.sandboxes.create({
+          ...(image ? { image } : {}),
+          ...(raw.name ? { name: raw.name } : {}),
+          ...(raw.templateId ? { presetId: raw.templateId } : {}),
+          ...(snapshotId ? { snapshot: snapshotId } : {}),
+          ...(raw.envs ? { env: raw.envs } : {}),
+          ...(hasExplicitResources
+            ? {
+                resources: {
+                  cpuMillicores: cpuMillicores ?? 2000,
+                  memoryMib: BigInt(memoryMiB ?? 8192),
+                  diskGib: BigInt(diskGiB ?? 120),
+                },
+              }
+            : {}),
+          workingDirectory: '/workspace',
+          isolationTier,
+          timeout: ttlSeconds,
+          wait: false,
+        });
+        if (sandbox.state !== 'running') {
+          try {
+            await sandbox.waitReady({ timeout: readyTimeoutMs, interval: 250 });
+          } catch (err) {
+            await ctx.client.environments.delete(sandbox.id).catch(() => {});
+            throw err;
+          }
+        }
+
+        const handle = fromSandbox(ctx, sandbox);
+        sandboxTimeouts.set(handle, ttlSeconds * 1000);
+        return { instance: handle, instanceId: handle.id };
+      },
+
+      getById: async (config: ConfigWithContext, instanceId: string) => {
+        const ctx = await getContext(config);
+        try {
+          const sandbox = await ctx.client.sandboxes.get(instanceId);
+          return { instance: fromSandbox(ctx, sandbox), instanceId: sandbox.id };
+        } catch (err) {
+          if (err instanceof CodewireError && err.status === 404) {
+            return null;
+          }
+          throw err;
+        }
+      },
+
+      list: async (config: ConfigWithContext) => {
+        const ctx = await getContext(config);
+        const sandboxes = await ctx.client.sandboxes.list();
+        return sandboxes.map((sandbox) => ({
+          instance: fromSandbox(ctx, sandbox),
+          instanceId: sandbox.id,
+        }));
+      },
+
+      destroy: async (config: ConfigWithContext, instanceId: string) => {
+        const ctx = await getContext(config);
+        const deadline = Date.now() + DESTROY_RETRY_BUDGET_MS;
+        let backoffMs = DESTROY_INITIAL_BACKOFF_MS;
+        for (;;) {
+          try {
+            await ctx.client.environments.delete(instanceId);
+            return;
+          } catch (err) {
+            if (isAlreadyDestroyedError(err)) {
+              return;
+            }
+            const remainingMs = deadline - Date.now();
+            if (!isTransientDestroyError(err) || remainingMs <= 0) {
+              throw err;
+            }
+            await new Promise((r) => setTimeout(r, Math.min(backoffMs, remainingMs)));
+            backoffMs = Math.min(backoffMs * 2, DESTROY_MAX_BACKOFF_MS);
+          }
+        }
+      },
+
+      runCommand: async (
+        handle: CodewireSandboxHandle,
+        command: string,
+        options?: RunCommandOptions
+      ): Promise<CommandResult> => {
+        if (options?.onStdout || options?.onStderr || options?.background || handle.sandbox) {
+          return runCodewireCommand(await ensureSandbox(handle), command, options);
+        }
+
+        const startTime = Date.now();
+        if (options?.timeout !== undefined && options.timeout <= 0) {
+          return {
+            stdout: '',
+            stderr: '',
+            exitCode: TIMEOUT_EXIT_CODE,
+            durationMs: Date.now() - startTime,
+          };
+        }
+        const timeoutMs = options?.timeout ?? DEFAULT_EXEC_TIMEOUT_MS;
+        const timeoutSeconds = lifetimeSeconds(timeoutMs);
+
+        try {
+          const result = await handle.client.environments.exec(handle.id, {
+            command: ['sh', '-c', command],
+            ...(options?.env ? { env: options.env } : {}),
+            ...(options?.cwd ? { working_dir: options.cwd } : {}),
+            timeout: timeoutSeconds,
+          });
+          return {
+            stdout: result.stdout,
+            stderr: result.stderr,
+            exitCode: result.exit_code,
+            durationMs: Date.now() - startTime,
+          };
+        } catch (error) {
+          if (isCommandTimeoutError(error, timeoutMs, Date.now() - startTime)) {
+            return {
+              stdout: '',
+              stderr: error instanceof Error ? error.message : String(error),
+              exitCode: TIMEOUT_EXIT_CODE,
+              durationMs: Date.now() - startTime,
+            };
+          }
+          throw error;
+        }
+      },
+
+      streamCommand: async (
+        handle: CodewireSandboxHandle,
+        command: string,
+        options: RunCommandOptions
+      ): Promise<CommandResult> =>
+        streamCodewireCommand(await ensureSandbox(handle), command, options),
+
+      startProcess: async (
+        handle: CodewireSandboxHandle,
+        command: string,
+        options: StartProcessOptions
+      ): Promise<ProcessHandle> =>
+        startCodewireProcess(await ensureSandbox(handle), command, options),
+
+      // No documented cap (see codewireLifetime).
+      // The adapter sends a one-hour TTL unless the caller sets
+      // `timeout`/`ttlSeconds` or `defaultTtlSeconds`.
+      lifetime: codewireLifetime,
+      // See codewireCommandLimit (metadata.ts).
+      commandLimit: codewireCommandLimit,
+      extendLifetime: async (handle: CodewireSandboxHandle, ms: number) => {
+        // `extendTtl` adds to the TTL (environment.d.ts:90, "Extend the environment's TTL by
+        // `additionalSeconds`"), so adding `ms` moves the deadline `ms` later. A deadline already
+        // passed (`shutdown_at`) also gets the time since it, so it counts from now.
+        const current = await codewireDeadline(handle);
+        if (!current) return; // no TTL: nothing ends it
+        const overdueMs = current.at === undefined ? 0 : Math.max(0, Date.now() - current.at);
+        // 60..86400 seconds per call: the last call rounds up to 60.
+        let remaining = lifetimeSeconds(overdueMs + ms);
+        while (remaining > 0) {
+          const seconds = Math.min(Math.max(remaining, MIN_TTL_EXTENSION_SECONDS), MAX_TTL_EXTENSION_SECONDS);
+          await current.env.extendTtl(seconds);
+          remaining -= seconds;
+        }
+      },
+      // `shutdown_at`, read fresh: the deadline extend moves.
+      getExpiresAt: async (handle: CodewireSandboxHandle) => {
+        const current = await codewireDeadline(handle);
+        if (!current) return null;
+        if (current.at === undefined) throw new Error(`Codewire reported a TTL but no shutdown_at for ${handle.id}`);
+        return new Date(current.at);
+      },
+
+      getInfo: async (handle: CodewireSandboxHandle): Promise<InstanceInfo> => {
+        const env = await handle.client.environments.get(handle.id);
+        handle.env = env;
+        handle.state = env.state;
+        handle.createdAt = env.created_at;
+        handle.cpuMillicores = env.cpu_millicores;
+        handle.memoryMb = env.memory_mb;
+        handle.diskGb = env.disk_gb;
+        return {
+          id: handle.id,
+          provider: 'codewire',
+          status: mapStatus(env.state),
+          createdAt: new Date(env.created_at),
+          // The TTL this adapter sent; 0 for a handle it didn't create (TTL unknown).
+          timeout: sandboxTimeouts.get(handle) ?? 0,
+          metadata: {
+            isolationTier: env.isolation_tier ?? handle.isolationTier,
+            cpuMillicores: env.cpu_millicores,
+            memoryMb: env.memory_mb,
+            diskGb: env.disk_gb,
+          },
+        };
+      },
+
+      getUrl: async (
+        handle: CodewireSandboxHandle,
+        options: { port: number; protocol?: string; public?: boolean; label?: string }
+      ): Promise<string> => {
+        const existingPorts = await handle.client.environments.listPorts(handle.id);
+        let portObj = existingPorts.find((p) => p.port === options.port);
+        if (!portObj) {
+          portObj = await handle.client.environments.createPort(handle.id, {
+            port: options.port,
+            label: options.label ?? `port-${options.port}`,
+            access: options.public === false ? 'org_members' : 'public',
+          });
+        }
+        if (!portObj.preview_url) {
+          throw new Error(`Codewire returned no preview URL for port ${options.port}`);
+        }
+        if (options.protocol) {
+          const parsed = new URL(portObj.preview_url);
+          parsed.protocol = `${options.protocol}:`;
+          return parsed.toString();
+        }
+        return portObj.preview_url;
+      },
+
+      getInstance: (handle: CodewireSandboxHandle) => handle,
+
+      pause: async (handle: CodewireSandboxHandle) => {
+        await handle.client.environments.suspend(handle.id);
+        handle.state = 'suspended';
+      },
+
+      resume: async (handle: CodewireSandboxHandle) => {
+        await handle.client.environments.resume(handle.id);
+        handle.state = 'running';
+      },
+
+      pauseCapabilities: codewirePauseCapabilities,
+
+      filesystem: {
+        readFile: async (
+          handle: CodewireSandboxHandle,
+          filePath: string,
+          runCommand
+        ): Promise<string> => {
+          const abs = resolveFilePath(filePath);
+          try {
+            const buf = await handle.client.environments.downloadFile(
+              handle.id,
+              abs
+            );
+            return textDecoder.decode(buf);
+          } catch (err) {
+            // Codewire FileService rejects symlinks by design (O_NOFOLLOW);
+            // fall back to in-sandbox shell read only when the target is a symlink.
+            const q = `"${escapeShellArg(abs)}"`;
+            const sym = await runCommand(
+              handle,
+              `test -L ${q} && test -f ${q} && base64 < ${q} | tr -d '\\n'`
+            );
+            if (sym.exitCode === 0) {
+              return Buffer.from(sym.stdout, 'base64').toString('utf8');
+            }
+            throw err;
+          }
+        },
+
+        // Hosted Codewire daemons serve `/workspace`, `/tmp`, `/var/tmp`, `/home`,
+        // and non-platform rootfs paths natively over FileService (only platform
+        // dirs, kernel pseudo-fs, and symlinks are refused). `environments.uploadFile`
+        // uses client-streaming `FileService/UploadFile` (and `UploadFilePart` above
+        // 64 MiB), which is not subject to the 2-concurrent-batch admission limit
+        // that applies only to `FileService/WriteFiles`.
+        writeFile: async (
+          handle: CodewireSandboxHandle,
+          filePath: string,
+          content: string
+        ): Promise<void> => {
+          const bytes = textEncoder.encode(content);
+          await handle.client.environments.uploadFile(
+            handle.id,
+            bytes,
+            resolveFilePath(filePath)
+          );
+        },
+
+        mkdir: async (
+          handle: CodewireSandboxHandle,
+          dirPath: string
+        ): Promise<void> => {
+          const files = handle.env?.files ?? (await ensureSandbox(handle)).environment.files;
+          await files.mkdir(resolveFilePath(dirPath), { parents: true });
+        },
+
+        readdir: async (
+          handle: CodewireSandboxHandle,
+          dirPath: string
+        ): Promise<FileEntry[]> => {
+          const entries = await handle.client.environments.listFiles(
+            handle.id,
+            resolveFilePath(dirPath)
+          );
+          return entries.map((entry) => ({
+            name: entry.name,
+            path: joinPath(dirPath, entry.name),
+            type: entry.is_dir ? 'directory' : 'file',
+            size: Number(entry.size),
+            modified: entry.mod_time ? new Date(entry.mod_time) : new Date(0),
+          }));
+        },
+
+        exists: async (
+          handle: CodewireSandboxHandle,
+          targetPath: string
+        ): Promise<boolean> => {
+          const files = handle.env?.files ?? (await ensureSandbox(handle)).environment.files;
+          return await files.exists(resolveFilePath(targetPath));
+        },
+
+        remove: async (
+          handle: CodewireSandboxHandle,
+          targetPath: string
+        ): Promise<void> => {
+          const files = handle.env?.files ?? (await ensureSandbox(handle)).environment.files;
+          await files.remove(resolveFilePath(targetPath), {
+            recursive: true,
+            force: true,
+          });
+        },
+      },
+    },
+
+    snapshot: {
+      // Codewire SnapshotService captures a running standard VM live via
+      // Cloud Hypervisor vm.snapshot (memory, processes, tmpfs, rootfs, and
+      // /workspace) without stopping the source VM, and restores copies into
+      // new environments via source_snapshot_id.
+      capabilities: {
+        scope: 'rootfs',
+        memory: true,
+        destroysSource: false,
+        source: 'kept',
+        fork: true,
+        readiness: 'eventual',
+      },
+
+      create: async (
+        config: ConfigWithContext,
+        sandboxId: string,
+        options?: { name?: string; metadata?: Record<string, unknown> }
+      ): Promise<CodewireSnapshot> => {
+        const ctx = await getContext(config);
+        const stopTimeoutMs = config.timeout ?? DEFAULT_READY_TIMEOUT_MS;
+
+        const rawName = (options?.name ?? `csdk-${Date.now()}`)
+          .toLowerCase()
+          .replace(/[^a-z0-9-]+/g, '-')
+          .replace(/^-+|-+$/g, '')
+          .slice(0, 60) || `csdk-${Date.now()}`;
+
+        const sandbox = await ctx.client.sandboxes.get(sandboxId);
+        let snap: SandboxSnapshot;
+        try {
+          // Standard VMs support live quiesced disk+memory snapshots without stopping
+          // the source environment or killing running processes.
+          snap = await sandbox.snapshot(rawName);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
+          if (!msg.includes('must be stopped')) {
+            throw err;
+          }
+          // Fallback for tiers/deployments that require a stopped source environment.
+          // Restart the source afterwards so the declared `destroysSource: false` /
+          // `source: 'kept'` contract holds for callers.
+          await sandbox.stop();
+          await waitForStopped(ctx, sandboxId, stopTimeoutMs);
+          try {
+            snap = await sandbox.snapshot(rawName);
+          } finally {
+            await sandbox.start();
+            await sandbox.waitReady({ timeout: stopTimeoutMs, interval: 250 });
+          }
+        }
+
+        return {
+          id: snap.id,
+          provider: 'codewire',
+          createdAt: new Date(snap.createdAt ?? new Date().toISOString()),
+          metadata: {
+            name: snap.name || rawName,
+            sourceEnvironmentId: snap.sourceEnvironmentId || sandboxId,
+            state: snap.state,
+            hasLiveCheckpoint: snap.hasLiveCheckpoint,
+          },
+        };
+      },
+
+      waitUntilReady: async (
+        config: ConfigWithContext,
+        snapshotId: string,
+        options?: { timeoutMs?: number }
+      ): Promise<void> => {
+        const ctx = await getContext(config);
+        await waitForSnapshotReady(ctx, snapshotId, options?.timeoutMs ?? 5 * 60_000);
+      },
+
+      list: async (config: ConfigWithContext): Promise<CodewireSnapshot[]> => {
+        const ctx = await getContext(config);
+        const snaps = await ctx.client.snapshots.list();
+        return snaps.map((snap) => ({
+          id: snap.id,
+          provider: 'codewire' as const,
+          createdAt: new Date(snap.createdAt ?? new Date().toISOString()),
+          metadata: {
+            name: snap.name,
+            sourceEnvironmentId: snap.sourceEnvironmentId,
+            state: snap.state,
+            sizeBytes: snap.sizeBytes !== undefined ? Number(snap.sizeBytes) : undefined,
+          },
+        }));
+      },
+
+      delete: async (config: ConfigWithContext, snapshotId: string): Promise<void> => {
+        const ctx = await getContext(config);
+        const deadline = Date.now() + SNAPSHOT_DELETE_RETRY_BUDGET_MS;
+        let backoffMs = SNAPSHOT_DELETE_INITIAL_BACKOFF_MS;
+        for (;;) {
+          try {
+            await ctx.client.snapshots.delete(snapshotId);
+            return;
+          } catch (err) {
+            const e = err as Error & { status?: number; code?: string };
+            if (e.status === 404 || e.code === 'not_found') {
+              return;
+            }
+            const remainingMs = deadline - Date.now();
+            if (!isSnapshotRetryableDeleteError(err) || remainingMs <= 0) {
+              throw err;
+            }
+            await new Promise((r) => setTimeout(r, Math.min(backoffMs, remainingMs)));
+            backoffMs = Math.min(backoffMs * 2, SNAPSHOT_DELETE_MAX_BACKOFF_MS);
+          }
+        }
+      },
+    },
+
+    template: {
+      create: async (
+        config: ConfigWithContext,
+        options: CodewireCreateTemplateOptions
+      ): Promise<CodewireTemplate> => {
+        const name = options.name?.trim();
+        if (!name) {
+          throw new Error('A Codewire template (preset) name is required.');
+        }
+
+        const ctx = await getContext(config);
+        const hasResources =
+          options.cpuMillicores !== undefined ||
+          options.memoryMiB !== undefined ||
+          options.diskGiB !== undefined;
+
+        const projectSpec: ProjectSpec = {
+          schema_version: 1,
+          working_directory: options.workingDirectory ?? '/workspace',
+          image: options.image ?? 'workspace',
+          ...(options.envs ? { environment: options.envs } : {}),
+          ...(options.installCommand ? { install_command: options.installCommand } : {}),
+          ...(options.startupScript ? { startup_script: options.startupScript } : {}),
+          ...(hasResources
+            ? {
+                resources: {
+                  ...(options.cpuMillicores !== undefined
+                    ? { cpu_millicores: options.cpuMillicores }
+                    : {}),
+                  ...(options.memoryMiB !== undefined
+                    ? { memory_mib: BigInt(options.memoryMiB) }
+                    : {}),
+                  ...(options.diskGiB !== undefined
+                    ? { disk_gib: BigInt(options.diskGiB) }
+                    : {}),
+                },
+              }
+            : {}),
+        };
+
+        const req: CreatePresetRequest = {
+          name,
+          ...(options.slug ? { slug: options.slug } : {}),
+          ...(options.description !== undefined ? { description: options.description } : {}),
+          ...(options.defaultTtlSeconds !== undefined
+            ? { default_ttl_seconds: options.defaultTtlSeconds }
+            : {}),
+          project_spec: projectSpec,
+        };
+
+        const preset = await ctx.client.presets.create(req);
+        return mapPresetToTemplate(preset);
+      },
+
+      list: async (
+        config: ConfigWithContext,
+        options?: ListTemplatesOptions
+      ): Promise<CodewireTemplate[]> => {
+        if (options?.limit === 0) return [];
+        const ctx = await getContext(config);
+        const presets = await ctx.client.presets.list();
+        const templates = presets.map(mapPresetToTemplate);
+        return options?.limit === undefined ? templates : templates.slice(0, options.limit);
+      },
+
+      delete: async (config: ConfigWithContext, templateId: string): Promise<void> => {
+        const ctx = await getContext(config);
+        try {
+          await ctx.client.presets.delete(templateId);
+        } catch (err) {
+          if (err instanceof CodewireError && err.status === 404) {
+            return;
+          }
+          throw err;
+        }
+      },
+    },
+  },
+});

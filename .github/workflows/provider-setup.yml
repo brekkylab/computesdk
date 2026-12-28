@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       provider:
-        description: Provider to set up (superserve, novita, mosaic, e2b) or all
+        description: Provider to set up (superserve, novita, mosaic, e2b, promigence) or all
         required: true
         type: string
       dry_run:
@@ -34,8 +34,8 @@ jobs:
     - name: Check provider
       run: |
         case "$PROVIDER" in
-          superserve|novita|mosaic|e2b) packages="$PROVIDER" ;;
-          all) packages="superserve novita mosaic e2b" ;;
+          superserve|novita|mosaic|e2b|promigence) packages="$PROVIDER" ;;
+          all) packages="superserve novita mosaic e2b promigence" ;;
           *) echo "Unknown provider: $PROVIDER"; exit 1 ;;
         esac
         echo "PACKAGES=$packages" >> "$GITHUB_ENV"
@@ -46,7 +46,7 @@ jobs:
     - name: Use Node.js
       uses: actions/setup-node@v4
       with:
-        node-version: '22'
+        node-version: '24'
         cache: 'pnpm'
 
     - name: Seed Namespace token file

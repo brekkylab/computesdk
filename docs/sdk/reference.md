@@ -19,6 +19,7 @@ Install `computesdk`. The exported `compute` singleton uses the ComputeSDK route
 | --- | --- |
 | `compute.instances.create(options)` | Create a sandbox |
 | `compute.instances.plan(options)` | Dry-run a create: where it would place and what it would cost, creating nothing |
+| `compute.instances.createMany(options)` | Create `count` instances together and return once they are all ready (a sandbox group) |
 | `compute.instances.getById(id)` | Reconnect to an existing sandbox |
 | `compute.instances.list()` | List running sandboxes |
 | `compute.instances.destroy(id)` | Destroy a sandbox |
@@ -41,6 +42,7 @@ creation follows your organization's saved router.
 | `envs` | Default environment variables for commands |
 | `image` / `templateId` | Provider-specific boot image or template |
 | `snapshotId` | Restore a provider-supported snapshot |
+| `ports` | Up to 3 ports to expose at create, e.g. `[3000]`. Modal, Vercel and Buddy only open ports at create, so declare any port you'll pass to `getUrl`; other providers ignore it |
 | `secrets` | Up to 100 organization vault secret names to inject into commands |
 | `disk` | Attach a supported disk with `{ diskId, path, readonly?, branch? }` |
 | `idempotencyKey` | A stable key for safe creation across process restarts, up to 200 characters |
@@ -67,6 +69,40 @@ Use either `size` or raw resources. Compatibility spellings include
 not imply that every provider offers the same resources, snapshots or images.
 Provider-specific direct-adapter `sizeClass` values are separate from router sizes.
 
+## Create a batch together
+
+`compute.instances.createMany(options)` creates `count` instances and returns
+once all of them are ready, so a batch can start working at the same moment
+instead of as each box comes up. It takes `create()`'s options plus the
+group's own, and places every instance the way `create()` would. Groups go
+through the ComputeSDK platform router; another provider throws.
+
+```typescript
+import { compute, InstanceGroupError } from 'computesdk';
+
+const group = await compute.instances.createMany({
+  count: 256,
+  spares: 12,              // start extras; the first 256 ready are kept, the rest destroyed
+  readyTimeoutMs: 30_000,  // how long one instance may take to be ready
+  deadlineMs: 120_000,     // replace slow and failed creates until then
+  size: 'small',
+});
+await Promise.all(group.instances.map((box) => box.runCommand('./job.sh')));
+await group.release();     // destroy every instance the group started
+```
+
+| Field | Meaning |
+| --- | --- |
+| `state` | `ready` (all `count` are ready) or `partial` (the deadline passed with fewer; `instances` holds the ready ones) |
+| `instances` | The ready instances, ordinary handles you can use and destroy one by one |
+| `counts`, `attempts`, `errors` | How many are ready, failed or released; creates started; why creates failed, most common first |
+| `release()` | Stop the group and destroy every instance it started |
+
+Without `deadlineMs`, the group returns what's ready at `readyTimeoutMs`. With
+it, an instance not ready by `readyTimeoutMs` gets a replacement started beside
+it (the first ready wins). When no instance is ready, `createMany` throws an
+`InstanceGroupError` whose `group.failure` and `group.errors` say why.
+
 ## Dry-run a create
 
 `compute.instances.plan(options)` takes the same options as `create()` and
@@ -84,9 +120,9 @@ for (const step of plan.walk) console.log(step.entry, step.verdict, step.reason 
 
 | Field | Meaning |
 | --- | --- |
-| `ok`, `reason` | Whether the create would place; when not, a typed code such as `insufficient_credits`, `no_market_capacity`, `no_provider_configured`, `api_key_spend_limit` or `provider_resources_unavailable` |
-| `placement` | `source` (`house`, `own-key` or `market`), `provider`, `region`, `size` and the resolved `box` |
-| `rate`, `estimatedCostUsd`, `maxPrice`, `orderType` | Price per unit, estimated cost for the timeout, the cap and the order type |
+| `ok`, `reason` | Whether the create would place; when not, a typed code such as `insufficient_credits`, `no_provider_configured`, `api_key_spend_limit` or `provider_resources_unavailable` |
+| `placement` | `source` (`house` or `own-key`), `provider`, `region`, `size` and the resolved `box` |
+| `rate`, `estimatedCostUsd` | Price per unit and estimated cost for the timeout |
 | `requiredHoldUsd`, `creditBalanceUsd`, `topUpPath` | Credit hold a managed placement needs, the balance, and where to top up |
 | `providerOrder`, `walk` | The router order and each entry's `verdict` (`places`, `fallback` or `skipped`) with its `reason` |
 | `cooling`, `pool` | Providers cooling down after failures; warm-pool `eligible` and `banked` count |
@@ -107,7 +143,7 @@ rejects with a `PlatformClientError` whose code is `dry_run_unsupported`.
 | --- | --- |
 | `cwd` | Working directory inside the sandbox |
 | `env` | Per-command environment variables |
-| `timeout` | Command duration in milliseconds, up to 290 seconds for buffered commands |
+| `timeout` | Command duration in milliseconds. Hosted commands above 790 seconds use a tracked process automatically. |
 | `onStdout`, `onStderr` | Callbacks for streamed output |
 | `background` | Start detached work rather than wait for completion |
 

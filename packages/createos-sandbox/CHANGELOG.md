@@ -1,5 +1,61 @@
 # @computesdk/createos-sandbox
 
+## 0.1.49
+
+### Patch Changes
+
+- @computesdk/provider@2.1.43
+
+## 0.1.48
+
+### Patch Changes
+
+- @computesdk/provider@2.1.42
+
+## 0.1.47
+
+### Patch Changes
+
+- Updated dependencies [6bbe60d]
+  - @computesdk/provider@2.1.41
+
+## 0.1.46
+
+### Patch Changes
+
+- @computesdk/provider@2.1.40
+
+## 0.1.45
+
+### Patch Changes
+
+- Updated dependencies [4319ef7]
+  - @computesdk/provider@2.1.39
+
+## 0.1.44
+
+### Patch Changes
+
+- @computesdk/provider@2.1.38
+
+## 0.1.43
+
+### Patch Changes
+
+- @computesdk/provider@2.1.37
+
+## 0.1.42
+
+### Patch Changes
+
+- @computesdk/provider@2.1.36
+
+## 0.1.41
+
+### Patch Changes
+
+- @computesdk/provider@2.1.35
+
 ## 0.1.40
 
 ### Patch Changes

@@ -20,9 +20,6 @@ layout:
     visible: true
   actions:
     visible: true
-tags:
-  - tag: benchmarked
-    primary: true
 ---
 
 # Daytona
@@ -48,6 +45,8 @@ To call Daytona directly from your own code with your own credentials, use the a
 ## Lifecycle
 
 `pause()`/`resume()` perform a stop/start and do not preserve running processes or memory. Snapshots capture the rootfs without memory and keep the source. Restore with `snapshotId`; disk preservation is not process suspension.
+
+**Lifetime:** a sandbox lives 5 minutes unless `timeout` says otherwise. The declared maximum is Starter's 24 hours; set `lifetimePlan: 'team'` to declare Team's 48. A `timeout` or extension is sent as given, never capped; Daytona rejects one above the organization's maximum. `instance.extendLifetime(ms)` moves the current deadline (`lifecyclePolicy.timeoutAt`) `ms` later, rounded up to whole seconds. On `daytona-v0`, a sandbox has no deadline unless created with `timeout`; `extendLifetime` moves an existing TTL's `autoDestroyAt` `ms` later in whole minutes and leaves a sandbox without one alone. `getExpiresAt()` reads `timeoutAt` (`autoDestroyAt` on v0) fresh, `null` when there is no deadline.
 
 ## Installation & Setup
 
@@ -93,16 +92,49 @@ const sandbox = await compute.instances.create({ sizeClass: 'md' })
 
 | `sizeClass` | `resources` (cpu / memory / disk) |
 | --- | --- |
-| `xs` | 1 vCPU / 1 GiB / Daytona default disk |
+| `xs` | 1 vCPU / 1 GiB / 5 GiB |
 | `sm` | 1 vCPU / 2 GiB / 10 GiB |
 | `md` | 2 vCPU / 4 GiB / 20 GiB |
 | `lg` | 4 vCPU / 8 GiB / 40 GiB |
+| `xl` | 8 vCPU / 16 GiB / 80 GiB |
+| `2xl` | 16 vCPU / 32 GiB / 160 GiB |
+| `3xl` | 32 vCPU / 64 GiB / 320 GiB |
 
-`xl`, `2xl` and `3xl` are unsupported: Daytona limits a sandbox to 4 vCPU /
-8 GiB RAM. Without an `image`, a sized create boots `node:22`; set `sizeImage`
+`3xl` needs an organization whose per-sandbox limits (Daytona dashboard → Limits) allow 64 GiB RAM; an org held at 32 GiB gets `memory_max_mib cap 32768` on create.
+
+Without an `image`, a sized create boots `node:22`; set `sizeImage`
 in the provider config to change it. `sizeClass` cannot be combined with
 `templateId`, `snapshotId` or `snapshot` (a snapshot fixes the resources), or
 with native `cpu`, `memory`, `resources`, `disk` or `gpu`.
+
+### GPUs
+
+On `daytona-v0`, `gpuClass` ([Sandbox GPUs](../reference/gpus.md)) sends
+`resources.gpu` and `resources.gpuType`, merged with the CPU/RAM of a
+`sizeClass`. Types: `H100`, `H200`, `B200`, `B300`, `RTX-PRO-6000`,
+`RTX-4090`, `RTX-5090`, `L40S` and `MI355X`, 1, 2, 4 or 8 per box. Each GPU
+allows up to 16 vCPU and 192 GiB RAM, so a `sizeClass` above that needs more
+GPUs.
+
+```typescript
+import { daytonaV0 } from '@computesdk/daytona'
+
+const provider = daytonaV0({ apiKey: process.env.DAYTONA_API_KEY })
+const sandbox = await provider.instances.create({ sizeClass: 'xl', gpuClass: { size: 'gpu-48' } })
+```
+
+A GPU request boots on-demand unless it sets `spot: true`, which sends
+`spot: true`: a spot box "can be terminated at any time without notice when
+an on-demand GPU sandbox needs the capacity", fails at once when no spot GPU
+is free, and needs Tier 2 or higher. On-demand GPU sandboxes wait for capacity
+and count against the organization's GPU quota
+(https://www.daytona.io/docs/en/sandboxes, GPU sandboxes).
+
+Like sizes, a GPU needs an image create (`node:22` unless `image` or
+`sizeImage` is set). Daytona runs GPU sandboxes on shared regions in its
+`earth` region and ignores the target, so a GPU create declares no region:
+`regionClass` is dropped as a preference and fails with `regionMode: 'only'`.
+v2 (`daytona`) declares no GPUs yet.
 
 ### Configuration Options
 

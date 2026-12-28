@@ -43,6 +43,22 @@ Use `compute use <id>` to change the selection, or `compute new --no-use` to lea
 it alone. A new sandbox bills until its timeout or destruction; `compute run`
 cleans up after its command finishes (unless you use `--keep` or `--detach`).
 
+## Create a batch together
+
+```bash
+compute new --count 32 --spares 4 --size small       # 32 sandboxes, returned once all are ready
+compute new --count 256 --deadline 3m -q > ids.txt   # replace slow creates until 3m; print the IDs
+compute sandboxes group <groupId>                    # the group: state, counts, ready sandboxes
+compute sandboxes group <groupId> --release          # destroy every sandbox in the group
+```
+
+`--count N` creates a sandbox group: N sandboxes placed together through your
+router, returned once all are ready, so a batch starts at the same moment.
+`--spares` starts extras and keeps the first N ready. `--ready-timeout` (default
+60s) is how long one may take; with `--deadline`, a slow or failed create is
+replaced until then, and the group keeps what's ready. It exits 1 when none is
+ready and prints why. A group can't sync a project or `--dry-run`.
+
 ## Dry-run a create
 
 ```bash
@@ -52,9 +68,9 @@ compute sandboxes create --managed --dry-run --json
 
 `--dry-run` on `compute new` and `compute instances create` sends the same
 create request with `dryRun: true`. The platform runs every create check
-(credit hold, spend limits, router walk, market capacity) and creates nothing.
-The CLI prints where the sandbox would land (provider, managed/BYOK/market,
-size), the rate, the estimated cost, the credit hold against your balance, each
+(credit hold, spend limits, router walk) and creates nothing.
+The CLI prints where the sandbox would land (provider, managed/BYOK, size),
+the rate, the estimated cost, the credit hold against your balance, each
 router walk entry with its verdict (`places`, `fallback`, `skipped`) and reason,
 cooling providers, warm-pool eligibility, and whether an idempotency key would
 replay an existing sandbox. Under the `auto` and `cheapest` strategies each
@@ -62,7 +78,7 @@ create picks a managed account by weight, so the walk shows the ranking and a
 `Spread` line gives each managed account's chance of being tried first and its rate
 (`compute quote` prints it too). `--json` prints the plan object. The command exits 1
 when the plan cannot place (`ok: false`, with a `reason` code such as
-`insufficient_credits` or `no_market_capacity`). Invalid input and API errors fail
+`insufficient_credits` or `no_provider_configured`). Invalid input and API errors fail
 as they would on a real create. `--dry-run` cannot combine with `--quiet`.
 If the server does not support dry runs yet and creates a real sandbox, the CLI
 destroys it, reports `dry_run_unsupported`, and exits 1.
@@ -414,6 +430,58 @@ pool, CI sync, snapshot builds); sandboxes running an Actions job stay.
 ends with `nextCursor`; pass it to `--cursor` with the same `--sort` and
 `--direction` (the server refuses a cursor from another sort).
 
+## Sandbox lifetimes
+
+Providers differ in how long they keep a sandbox running. `--min-lifetime`
+places a sandbox only on providers that declare they keep one running at least
+that long (or have no limit). A provider that doesn't declare its limit is
+skipped. Without `--timeout-ms`, it also becomes the sandbox's timeout.
+Durations need a unit: `ms`, `s`, `m`, `h` or `d`.
+
+```bash
+compute instances route --min-lifetime 72h     # where a 72-hour sandbox would land
+compute instances create --min-lifetime 72h    # also on run and new
+compute instances extend --for 2h              # keep the selected instance alive 2 more hours from now
+compute instances extend <id> --to 6h          # 6 hours of running time in total
+```
+
+`extend` (`POST /api/v1/sandboxes/{id}/extend`) takes exactly one of `--for` or
+`--to`. `--to` sets the total running time, so repeating it never adds time
+twice, and a value at or below the current lifetime changes nothing. Paused
+time never counts toward it (see [Pause and resume](#pause-and-resume)).
+`--for` reads the instance and asks for the time it has run plus the
+duration. A managed-account instance reserves credit for the added time; the
+output shows how much. The platform refuses an extend the provider can't do
+(`extend_unsupported`) or one past the provider's maximum
+(`extend_exceeds_provider_limit`).
+
+## Pause and resume
+
+A provider with native pause can stop a sandbox and bring it back later. While
+it is paused no compute is billed and its timeout stops, so it resumes with the
+running time it had left. A managed-account sandbox pays for its disk while
+paused ($0.0002 per GiB-hour unless the provider's managed rate says
+otherwise); own-key sandboxes are billed by their provider. A sandbox paused for
+7 days is destroyed.
+
+```bash
+compute instances route --pause memory        # where a pausable sandbox would land
+compute instances create --pause memory       # only providers whose pause keeps running processes (also run, new)
+compute instances create --pause files        # any native pause: the filesystem survives
+compute instances pause [id]                  # POST /api/v1/sandboxes/{id}/pause
+compute instances resume [id]                 # POST /api/v1/sandboxes/{id}/resume
+compute instances list --status paused
+```
+
+`pause` reserves credit for the 7-day keep window on a managed account (402
+when the balance is short) and prints the reserve; `resume` charges the time
+actually paused and prints it. Both are idempotent. A paused instance refuses
+commands, files and ports (`sandbox_paused`) until it is resumed; destroy still
+works. The platform refuses a pause the provider can't do (`pause_unsupported`),
+and a resume when the account is at its concurrency limit
+(`concurrency_limit_reached`). `get` shows `paused since` and the time and
+storage of earlier pauses.
+
 ## compute instances costs and settings
 
 `compute instances` (aliases `sandboxes`, `sbx`) also reads and sets the org's
@@ -423,9 +491,38 @@ sandbox spend and routing policy. Each command takes `--org`, `--api-key`,
 ```bash
 compute instances costs                      # spend: running, settled, per provider
 compute instances costs --customer-only      # without idle platform sandboxes (warm pool, CI sync, snapshot builds)
-compute instances settings set --resources blaxel=large --warm-pool blaxel=1
-compute instances settings set --resources blaxel=none --warm-pool blaxel=0
+compute instances settings set --warm-pool blaxel=1
+compute instances settings set --warm-pool blaxel=0
 ```
+
+Routing (`GET/PATCH /api/v1/sandboxes/routing`; the same flags on `compute actions settings set`):
+
+```bash
+compute instances settings set --routing daytona,e2b:us-east --weights daytona=70,e2b:us-east=30 --fallback-strategy auto
+compute instances settings set --routing cheapest              # the custom order and split stay saved
+compute instances settings set --byok-only                     # org-wide: never use managed accounts
+compute instances settings set --byok-provider e2b=fallback --byok-provider daytona=only
+compute instances settings set --min-lifetime 24h              # only providers that keep a sandbox running 24h+
+compute instances settings set --min-lifetime none             # clear it
+compute instances settings set --pause memory                  # only providers that can pause and keep processes
+compute instances settings set --pause none                    # clear it
+```
+
+`--min-lifetime` is a routing rule (`rules.minLifetimeMs`) for every create on
+that lane, including Actions jobs on `compute actions settings set`. A request's
+own `--min-lifetime` can raise it but not lower it. It doesn't change the default
+timeout. `settings` shows it as `Min lifetime`. `--pause files|memory|none` is
+the same kind of rule (`rules.requirePause`): a request's `--pause memory` can
+raise `files`, not lower it, and `settings` shows it as `Pause`.
+
+`--routing` takes `auto`, `cheapest`, `custom` (the saved custom order) or a
+provider order, which saves it and switches to custom. `--weights` is the
+custom order's traffic split by provider (whole percents adding up to 100;
+`none` clears it); `--fallback-strategy none|auto|cheapest` says what runs
+after the custom order: nothing, or every other provider in that order. BYOK routing is org-wide: `--byok-only` /
+`--no-byok-only`, and `--byok-provider <provider>=first|fallback|only` (key
+then managed, managed then key, or key alone). `--byok <mode>` is deprecated: it
+sets every keyed provider at once.
 
 `costs` calls `GET /api/v1/sandboxes/costs` (`?customerOnly=true` with
 `--customer-only`); `--json` prints `{currency, running, settled, totalUsd,
@@ -434,12 +531,11 @@ against older servers without the per-provider split, provider rows show `—`
 in those columns.
 
 `settings set` (`PATCH /api/v1/sandboxes/settings`, owner/admin) takes
-`--resources <provider>=<preset>` (the provider's size preset, such as
-`small`, `medium`, `large` or `xlarge`; `none` clears it) and
 `--warm-pool <provider>[:<region>]=<n>` (`n` from 0 to 16; 0 clears the
-entry). Both repeat, and the CLI checks only their syntax; the platform checks
-provider and preset names. `compute instances settings` prints the resulting
-`resources` and `warm pool` rows.
+entry; repeatable), kept on the org's own key. There are no per-provider
+sizes: a sandbox on the org's key boots the routed size (the create's
+`--size`, else the Sandboxes default), as on a managed account.
+`compute instances settings` prints the resulting `warm pool` rows.
 
 ## compute byok
 
@@ -457,12 +553,19 @@ compute byok verify blaxel                  # test the stored key with a real sa
 compute byok remove blaxel -y               # delete the key
 compute byok rate set blaxel 0.09 --per hour
 compute byok rate clear blaxel
+compute byok concurrency set blaxel 10       # at most 10 sandboxes at once on your key
+compute byok concurrency clear blaxel
 ```
 
 A custom rate is for your own cost reporting (typically what you pay the
 provider): sandbox costs on that provider are reported at it instead of the
 platform rate. It doesn't change what you're billed, and it applies to
 sandboxes created after you set it.
+
+A concurrency limit caps how many sandboxes run on your key at once. At the
+limit, new sandboxes skip your key and go to the next provider in your
+routing instead of failing; a create fails (429 `concurrency_limit_reached`)
+only when every provider it can use is full.
 
 With a user login, run `compute login` again once to pick up the `providers`
 scopes these commands need. `compute actions providers configure|verify|remove`

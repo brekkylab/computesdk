@@ -1,5 +1,156 @@
 # @computesdk/cli
 
+## 2.8.1
+
+### Patch Changes
+
+- 042a9e6: Fix `--org <slug>` flag handling on `compute templates` and `compute connections` (and their `compute instances` aliases) so `--org` works both before and after subcommands without being silently dropped.
+- 24f2d0e: Add sandbox compose options (`template`, `modules`, `connections`, `repos`, `prompt`, `setupScript`) to the platform SDK and `compute new` / `compute instances create`, and add `templates` (CRUD + `build`) and `connections` commands under both `compute instances` and top-level `compute`.
+- Updated dependencies [24f2d0e]
+  - computesdk@4.2.1
+  - @computesdk/platform@0.2.30
+
+## 2.8.0
+
+### Minor Changes
+
+- 1d795be: Sandbox groups: create N sandboxes together and get them back once all are ready.
+
+  - SDK: `compute.instances.createMany({ count, spares, readyTimeoutMs, deadlineMs, maxAttempts, ...createOptions })` creates a group through the ComputeSDK platform router (`POST /api/v1/sandboxes/groups`), waits until it is ready, and returns ordinary instance handles plus `release()`. `spares` starts extras and keeps the first `count` ready; with `deadlineMs`, slow and failed creates are replaced until then. A group with nothing ready throws `InstanceGroupError` with the reason. Other providers refuse `createMany`.
+  - CLI: `compute new --count N [--spares --ready-timeout --deadline --max-attempts]` creates a group and prints the ready sandbox IDs (`-q` prints only the IDs); `compute sandboxes group <id> [--wait | --release]` reads, waits for, or releases one.
+
+### Patch Changes
+
+- Updated dependencies [1d795be]
+  - computesdk@4.2.0
+  - @computesdk/platform@0.2.29
+
+## 2.7.19
+
+### Patch Changes
+
+- c742c3c: `extendLifetime(ms)` now moves an instance's deadline `ms` later on every adapter: a sandbox due at 3pm, extended by 1h, is due at 4pm. Before, some adapters set the deadline to now + ms (which could shorten it) and others only lengthened it to now + ms.
+
+  - New `instance.getExpiresAt()`: the current deadline, read fresh from the provider (`null` when there is none). Every adapter with `extendLifetime` has it, and the factory refuses one without it, so a caller can bring a deadline to a target by extending `target - getExpiresAt()`.
+  - Adapters read the current deadline fresh at extend time and never add a deadline to a sandbox that has none. beam, isorun, run-cloud and sandbox0 can't report or move their deadline by an amount, so they no longer offer `extendLifetime`.
+  - The platform provider adds to the sandbox's current timeout, so paused time no longer inflates an extension, and gains `pause()`/`resume()` and the `requirePause` create option.
+  - Adapters with plan-dependent limits take an optional `lifetimePlan` config; with it, `minLifetimeMs` is checked against that plan's limit instead of the lowest one. New core helpers `lifetimeForPlan` and `extendFromNowMs`.
+  - CLI: `sandboxes extend --for` adds to the timeout; `--timeout-ms` is validated (and accepts `2h`) and must cover `--min-lifetime`.
+  - Removed unused `extensionBasis`, the never-thrown `exceeds` error code and `lifetimeCeilingMs`.
+
+- Updated dependencies [c742c3c]
+  - computesdk@4.1.40
+  - @computesdk/platform@0.2.28
+
+## 2.7.18
+
+### Patch Changes
+
+- Updated dependencies [8f589e5]
+- Updated dependencies [70490b6]
+- Updated dependencies [ff04748]
+  - computesdk@4.1.39
+  - @computesdk/platform@0.2.27
+
+## 2.7.17
+
+### Patch Changes
+
+- 34e2008: Add sandbox pause and resume to the CLI. `compute instances pause [id]` and `compute instances resume [id]` pause a running instance (no compute billed, timeout stopped) and bring it back. `--pause files|memory` on `new`, `create`, `run` and `route` places only on providers that can pause, and `compute {instances,actions} settings set --pause files|memory|none` sets the org's routing rule, which `settings` shows. `get` and `list` show a paused instance, `list --status paused` filters to them, and `extend --for` counts running time, so paused time no longer shortens an extension. `SandboxSummary` gains the optional `pausedAt`, `pausedMs` and `pausedStorageUsd` fields.
+- Updated dependencies [34e2008]
+  - computesdk@4.1.38
+  - @computesdk/platform@0.2.26
+
+## 2.7.16
+
+### Patch Changes
+
+- computesdk@4.1.37
+- @computesdk/platform@0.2.25
+
+## 2.7.15
+
+### Patch Changes
+
+- 530537c: Add sandbox lifetimes to the CLI. `compute instances extend [id] --for 2h | --to 6h` keeps a running instance alive longer. `--min-lifetime <duration>` on `new`, `create`, `run` and `route` places only on providers that keep a sandbox running that long. `compute {instances,actions} settings set --min-lifetime <duration|none>` sets the org's routing rule, and `settings` shows it. `settings` also labels the promo pool's `free` strategy, and `route` prints the hold's duration as `72h` instead of raw ms.
+
+## 2.7.14
+
+### Patch Changes
+
+- Updated dependencies [9ba7047]
+  - computesdk@4.1.36
+  - @computesdk/platform@0.2.24
+
+## 2.7.13
+
+### Patch Changes
+
+- Updated dependencies [6bbe60d]
+  - computesdk@4.1.35
+  - @computesdk/platform@0.2.23
+
+## 2.7.12
+
+### Patch Changes
+
+- 23afe8c: Add `compute byok concurrency set|clear` to set the most sandboxes an org runs on its own provider key at once, and show the limit and live count in `compute byok show`. A full key routes creates to the next provider instead of failing.
+
+## 2.7.11
+
+### Patch Changes
+
+- Updated dependencies [30b0f74]
+  - computesdk@4.1.34
+  - @computesdk/platform@0.2.22
+
+## 2.7.10
+
+### Patch Changes
+
+- Updated dependencies [4319ef7]
+  - computesdk@4.1.33
+  - @computesdk/platform@0.2.21
+
+## 2.7.9
+
+### Patch Changes
+
+- Updated dependencies [47a8b0a]
+  - computesdk@4.1.32
+  - @computesdk/platform@0.2.20
+
+## 2.7.8
+
+### Patch Changes
+
+- be68291: Remove `--resources` from `compute actions settings set` and `compute instances settings set`, and the `resources` rows from `settings`. The platform dropped per-provider BYOK sizes: the org's own keys boot the routed size, as managed accounts do.
+  - computesdk@4.1.31
+  - @computesdk/platform@0.2.19
+
+## 2.7.7
+
+### Patch Changes
+
+- d59b289: `compute {sandboxes,actions} settings set` gains `--weights`, `--fallback-strategy none|auto|cheapest`, `--[no-]byok-only` and `--byok-provider <provider>=first|fallback|only`, and `--routing custom`. `settings` prints the provider order, the custom split and each provider's BYOK mode from newer servers.
+
+## 2.7.6
+
+### Patch Changes
+
+- Updated dependencies [a0cef93]
+  - computesdk@4.1.30
+  - @computesdk/platform@0.2.18
+
+## 2.7.5
+
+### Patch Changes
+
+- 1458aba: Raise the hosted buffered command timeout to 790 seconds. Longer SDK requests automatically follow a tracked sandbox process, and timed CLI jobs have a sandbox-side deadline if the CLI disconnects. On images that can't run tracked processes (bare Alpine without Node.js), long SDK commands warn and run once with a 790-second timeout. A long SDK command whose job can no longer be followed is killed instead of left running.
+- Updated dependencies [1458aba]
+  - computesdk@4.1.29
+  - @computesdk/platform@0.2.17
+
 ## 2.7.4
 
 ### Patch Changes

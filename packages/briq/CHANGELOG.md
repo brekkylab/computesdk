@@ -1,5 +1,87 @@
 # @computesdk/briq
 
+## 1.0.21
+
+### Patch Changes
+
+- computesdk@4.1.37
+- @computesdk/provider@2.1.43
+- daemond@0.1.12
+
+## 1.0.20
+
+### Patch Changes
+
+- Updated dependencies [9ba7047]
+  - computesdk@4.1.36
+  - @computesdk/provider@2.1.42
+  - daemond@0.1.12
+
+## 1.0.19
+
+### Patch Changes
+
+- Updated dependencies [6bbe60d]
+  - computesdk@4.1.35
+  - @computesdk/provider@2.1.41
+  - daemond@0.1.12
+
+## 1.0.18
+
+### Patch Changes
+
+- Updated dependencies [30b0f74]
+  - computesdk@4.1.34
+  - @computesdk/provider@2.1.40
+  - daemond@0.1.12
+
+## 1.0.17
+
+### Patch Changes
+
+- Updated dependencies [4319ef7]
+  - computesdk@4.1.33
+  - @computesdk/provider@2.1.39
+  - daemond@0.1.12
+
+## 1.0.16
+
+### Patch Changes
+
+- Updated dependencies [47a8b0a]
+  - computesdk@4.1.32
+  - @computesdk/provider@2.1.38
+  - daemond@0.1.12
+
+## 1.0.15
+
+### Patch Changes
+
+- Updated dependencies [11dc99b]
+  - daemond@0.1.12
+  - computesdk@4.1.31
+  - @computesdk/provider@2.1.37
+
+## 1.0.14
+
+### Patch Changes
+
+- Updated dependencies [a0cef93]
+  - computesdk@4.1.30
+  - @computesdk/provider@2.1.36
+  - daemond@0.1.11
+
+## 1.0.13
+
+### Patch Changes
+
+- Updated dependencies [1458aba]
+- Updated dependencies [1de7f3a]
+- Updated dependencies [d7ebe84]
+  - computesdk@4.1.29
+  - daemond@0.1.11
+  - @computesdk/provider@2.1.35
+
 ## 1.0.12
 
 ### Patch Changes

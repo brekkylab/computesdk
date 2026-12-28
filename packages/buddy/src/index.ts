@@ -13,10 +13,10 @@
  * @see https://buddy.works/docs/api/sandboxes
  */
 
+import { buddyLifetime, buddyCommandLimit } from './metadata';
 import { defineProvider } from '@computesdk/provider';
 import type {
   CreateInstanceOptions,
-  InstanceSizeClass,
   ListSnapshotsOptions,
   ListTemplatesOptions,
   InstanceInfo,
@@ -25,12 +25,19 @@ import type { Snapshot } from 'computesdk';
 
 import type { BuddyApiClient } from '@buddy-works/sandbox-sdk';
 import { whenBooted } from './boot.js';
-import { runCommand, type BuddyRunCommandOptions } from './commands.js';
+import { buildShellCommand, runCommand, type BuddyRunCommandOptions } from './commands.js';
 import * as fs from './filesystem.js';
+import {
+  BUDDY_DISK_MIB,
+  BUDDY_SIZE_PRESETS,
+  buddyMetadata,
+  buddyRegions,
+  buddySizes,
+  buddyPauseCapabilities,
+} from './metadata.js';
 import { createSnapshot, deleteSnapshot, listSnapshots } from './snapshots.js';
 import {
   PROVIDER,
-  apiUrlForRegion,
   applyProtocol,
   endpointMatchesPort,
   endpointPublicUrl,
@@ -52,10 +59,11 @@ import {
   type BuddyConfig,
   type BuddyEndpoint,
   type BuddyPortInput,
-  type BuddyResources,
   type BuddySandboxHandle,
   type ResolvedBuddyConfig,
 } from './utils.js';
+
+export { BUDDY_DISK_MIB, BUDDY_SIZE_PRESETS, buddyMetadata };
 
 /** Deleting a just-created sandbox occasionally answers 5xx while succeeding. */
 const DESTROY_ATTEMPTS = 3;
@@ -84,53 +92,18 @@ export async function deleteSandbox(client: BuddyApiClient, sandboxId: string): 
   }
 }
 
-/** Buddy gives every sandbox a 50 GB disk; it is not configurable. */
-export const BUDDY_DISK_MIB = 50 * 1024;
-
-/**
- * Smallest `resources` preset (`{vCPU}x{RAM GB}`, 1x2 through 12x24) whose vCPU
- * puts it in each standard size. `xs` takes 1x2 (extra RAM); 12x24 has too few
- * vCPU for `2xl`.
- */
-export const BUDDY_SIZE_PRESETS: Readonly<Partial<Record<InstanceSizeClass, BuddyResources>>> = Object.freeze({
-  xs: '1x2',
-  sm: '1x2',
-  md: '2x4',
-  lg: '4x8',
-  xl: '8x16',
-});
-
 export const buddy = defineProvider<BuddySandboxHandle, BuddyConfig, any, Snapshot>({
   name: PROVIDER,
-  regions: {
-    support: config => ({
-      placement: 'per-account',
-      regions: (config.apiUrl?.replace(/\/+$/, '') ?? apiUrlForRegion(config.region ?? 'US')) === apiUrlForRegion('US')
-        ? { us: ['US'] }
-        : {},
-    }),
-  },
+  regions: buddyRegions,
 
   // The framework rejects `sizeClass` combined with `resources`, `cpu`, `cpus`,
   // `vcpus`, `memory`, `memoryMb`, `memoryMiB` or `memMiB` before this runs.
-  sizes: (_config, profile) => {
-    const preset = BUDDY_SIZE_PRESETS[profile.sizeClass];
-    if (!preset) {
-      return {
-        status: 'unsupported',
-        reason: `Buddy's largest preset is 12x24 (12 vCPU / 24 GB RAM), below ${profile.sizeClass} (${profile.vcpus} vCPU / ${profile.memoryMiB} MiB).`,
-      };
-    }
-    const [vcpus, memoryGb] = preset.split('x').map(Number);
-    return {
-      status: 'supported',
-      nativeOptions: { resources: preset },
-      resolved: { vcpus, memoryMiB: memoryGb * 1024, diskMiB: BUDDY_DISK_MIB },
-    };
-  },
+  sizes: buddySizes,
 
   methods: {
     instances: {
+      lifetime: buddyLifetime,
+      commandLimit: buddyCommandLimit,
       create: async (config: BuddyConfig, options?: CreateInstanceOptions) => {
         const resolved = resolveConfig(config);
         const created = await getClient(resolved).addSandbox({
@@ -139,7 +112,8 @@ export const buddy = defineProvider<BuddySandboxHandle, BuddyConfig, any, Snapsh
 
         const sandbox = toHandle(resolved, created, new Date(), false);
         try {
-          await ensureTimeout(sandbox, options?.timeout ?? resolved.timeout);
+          // Buddy's `timeout` is an idle stop, set from `idleTimeout`; a create `timeout` (lifetime) is not sent.
+          await ensureTimeout(sandbox, resolved.timeout);
         } catch (error) {
           // The framework has no id yet, so nothing else could clean this up.
           await deleteSandbox(sandbox.client, sandbox.sandboxId).catch(() => {});
@@ -181,12 +155,12 @@ export const buddy = defineProvider<BuddySandboxHandle, BuddyConfig, any, Snapsh
         sandbox: BuddySandboxHandle,
         command: string,
         options?: BuddyRunCommandOptions,
-      ) => runCommand(sandbox, command, options),
+      ) => runAnyLength(sandbox, command, options),
 
       // `runCommand` already forwards `onStdout`/`onStderr` from Buddy's own
       // log stream. Without this the factory would ignore that and bootstrap
       // its Node-based streaming daemon inside the sandbox instead.
-      streamCommand: runCommand,
+      streamCommand: runAnyLength,
 
       getInfo: async (sandbox: BuddySandboxHandle): Promise<InstanceInfo> => {
         const data = await getSandboxData(sandbox.config, sandbox.sandboxId);
@@ -197,8 +171,10 @@ export const buddy = defineProvider<BuddySandboxHandle, BuddyConfig, any, Snapsh
           provider: PROVIDER,
           status: mapStatus(data.status),
           createdAt: sandbox.createdAt,
-          timeout: data.timeout != null ? data.timeout * 1000 : sandbox.timeout,
+          // No fixed lifetime; Buddy's `timeout` is the inactivity stop, reported in metadata.
+          timeout: 0,
           metadata: {
+            idleTimeout: data.timeout != null ? data.timeout * 1000 : sandbox.timeout,
             createdAtIsReconnectTime: sandbox.createdAtIsReconnectTime,
             identifier: data.identifier ?? sandbox.identifier,
             name: data.name,
@@ -228,7 +204,7 @@ export const buddy = defineProvider<BuddySandboxHandle, BuddyConfig, any, Snapsh
       // is cleared on boot; running processes do not.
       pause: (sandbox: BuddySandboxHandle) => sandbox.stop(),
       resume: (sandbox: BuddySandboxHandle) => sandbox.start(),
-      pauseCapabilities: { memory: false },
+      pauseCapabilities: buddyPauseCapabilities,
 
       filesystem: {
         readFile: (sandbox: BuddySandboxHandle, path: string) => fs.readFile(sandbox, path),
@@ -282,7 +258,7 @@ export function toSeconds(ms: number): number {
 
 function buildCreateBody(config: ResolvedBuddyConfig, options: CreateInstanceOptions = {}) {
   const name = options.name ?? generateSandboxName();
-  const timeoutMs = options.timeout ?? config.timeout;
+  const timeoutMs = config.timeout;
   // `templateId` is accepted alongside `snapshotId` because Buddy's template
   // methods are backed by snapshots — both carry a snapshot id.
   const snapshotId = options.snapshotId ?? options.templateId;
@@ -410,3 +386,26 @@ async function findEndpointUrl(
 
 export type { BuddyConfig, BuddySandboxHandle as BuddySandbox } from './utils.js';
 export type { BuddyRunCommandOptions } from './commands.js';
+
+/** Buddy's exec API rejects a command longer than this many bytes. */
+const BUDDY_COMMAND_CAP_BYTES = 16_384;
+
+/**
+ * Runs a shell command of any length. Buddy refuses a command over 16 KB, and
+ * the `cwd`/`env` wrapping counts toward that, so a longer BASH command is
+ * written to a script file and run as `bash <file>`, with `cwd` and `env`
+ * still applied to the short outer line.
+ */
+async function runAnyLength(
+  sandbox: BuddySandboxHandle,
+  command: string,
+  options: BuddyRunCommandOptions = {},
+) {
+  const bash = (options.runtime ?? 'BASH') === 'BASH';
+  if (!bash || Buffer.byteLength(buildShellCommand(command, options)) <= BUDDY_COMMAND_CAP_BYTES) {
+    return runCommand(sandbox, command, options);
+  }
+  const path = `/tmp/computesdk-cmd-${crypto.randomUUID()}.sh`;
+  await fs.writeFile(sandbox, path, command);
+  return runCommand(sandbox, `bash ${path}; rc=$?; rm -f ${path}; exit $rc`, options);
+}

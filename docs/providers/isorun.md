@@ -20,9 +20,6 @@ layout:
     visible: true
   actions:
     visible: true
-tags:
-  - tag: benchmarked
-    primary: true
 ---
 
 # Isorun
@@ -48,6 +45,8 @@ To call Isorun directly from your own code with your own credentials, use the ad
 ## Lifecycle
 
 `pause()`/`resume()` preserve memory and processes. Snapshot capabilities declare rootfs and memory preservation with the source kept. Restore with `snapshotId`; see [snapshot semantics and cleanup](../reference/compute.md#snapshot-capabilities).
+
+Lifetime: a sandbox is destroyed 5 minutes after create unless you pass `timeout`; Isorun states no maximum. There is no `extendLifetime`: Isorun reports no deadline or configured timeout, so the current deadline can't be moved later.
 
 ## Installation & Setup
 
@@ -129,4 +128,4 @@ disk. Combining `sizeClass` with `vcpus` or `memMiB` is a `conflict`; with
 ### Notes
 
 * The default command/sandbox timeout is 300000 ms (5 minutes).
-* The `isorun` SDK exposes extra capabilities without ComputeSDK slots — `fork(n)`, `hibernate()` / `resume()`, and `setTimeout(seconds)`. Reach the raw instance via `sandbox.getInstance()`.
+* The `isorun` SDK exposes extra capabilities without ComputeSDK slots — `fork(n)`, `hibernate()` / `resume()`, and `setTimeout(0)` (turn the timer off). Reach the raw instance via `sandbox.getInstance()`.

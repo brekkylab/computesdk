@@ -1,5 +1,128 @@
 # computesdk
 
+## 4.2.1
+
+### Patch Changes
+
+- 24f2d0e: Add sandbox compose options (`template`, `modules`, `connections`, `repos`, `prompt`, `setupScript`) to the platform SDK and `compute new` / `compute instances create`, and add `templates` (CRUD + `build`) and `connections` commands under both `compute instances` and top-level `compute`.
+
+## 4.2.0
+
+### Minor Changes
+
+- 1d795be: Sandbox groups: create N sandboxes together and get them back once all are ready.
+
+  - SDK: `compute.instances.createMany({ count, spares, readyTimeoutMs, deadlineMs, maxAttempts, ...createOptions })` creates a group through the ComputeSDK platform router (`POST /api/v1/sandboxes/groups`), waits until it is ready, and returns ordinary instance handles plus `release()`. `spares` starts extras and keeps the first `count` ready; with `deadlineMs`, slow and failed creates are replaced until then. A group with nothing ready throws `InstanceGroupError` with the reason. Other providers refuse `createMany`.
+  - CLI: `compute new --count N [--spares --ready-timeout --deadline --max-attempts]` creates a group and prints the ready sandbox IDs (`-q` prints only the IDs); `compute sandboxes group <id> [--wait | --release]` reads, waits for, or releases one.
+
+## 4.1.40
+
+### Patch Changes
+
+- c742c3c: `extendLifetime(ms)` now moves an instance's deadline `ms` later on every adapter: a sandbox due at 3pm, extended by 1h, is due at 4pm. Before, some adapters set the deadline to now + ms (which could shorten it) and others only lengthened it to now + ms.
+
+  - New `instance.getExpiresAt()`: the current deadline, read fresh from the provider (`null` when there is none). Every adapter with `extendLifetime` has it, and the factory refuses one without it, so a caller can bring a deadline to a target by extending `target - getExpiresAt()`.
+  - Adapters read the current deadline fresh at extend time and never add a deadline to a sandbox that has none. beam, isorun, run-cloud and sandbox0 can't report or move their deadline by an amount, so they no longer offer `extendLifetime`.
+  - The platform provider adds to the sandbox's current timeout, so paused time no longer inflates an extension, and gains `pause()`/`resume()` and the `requirePause` create option.
+  - Adapters with plan-dependent limits take an optional `lifetimePlan` config; with it, `minLifetimeMs` is checked against that plan's limit instead of the lowest one. New core helpers `lifetimeForPlan` and `extendFromNowMs`.
+  - CLI: `sandboxes extend --for` adds to the timeout; `--timeout-ms` is validated (and accepts `2h`) and must cover `--min-lifetime`.
+  - Removed unused `extensionBasis`, the never-thrown `exceeds` error code and `lifetimeCeilingMs`.
+
+## 4.1.39
+
+### Patch Changes
+
+- 8f589e5: Lifetime metadata is information only. `lifetime.maxMs` is the provider's known maximum timeout: the longest time a sandbox can run before the provider ends it. For plan-dependent limits, `maxMs` is the lowest plan, and every plan is listed in `maxMsByPlan`. `unbounded` means the provider documents no maximum timeout. `unknown` means no maximum is documented. Idle stops, spend caps, credit pools, and spot interruption are not part of this value.
+
+  The SDK no longer refuses or shortens a timeout or extension because of its length. Adapters send the requested value to the provider, which accepts or rejects it. Core checks only invalid or non-positive values and an explicit `minLifetimeMs`. The adapters that clamped or refused long timeouts now pass them through. The idle-timer and default-timeout overrides are removed from Daytona and E2B. Heaven is `unknown`, because the service shuts down on December 24, 2026. Instabox declares the Free plan's 2-hour maximum run.
+
+- 70490b6: Declare how long one foreground command can run on each sandbox provider (`sandbox.commandLimit` / `instances.commandLimit`), alongside the lifetime declaration.
+
+  - New `DeclaredCommandLimit` type: `maxMs` when a vendor limit, SDK or HTTP timeout, or adapter constant caps a command even with a longer `timeout`; `unbounded` when the vendor states no limit or the adapter is self-hosted; `routed` for the platform provider; otherwise `unknown`. `defaultMs` records where an untimed command is stopped.
+  - Declaration only: no adapter changes how commands run. Each value cites its source next to the declaration, and the offline conformance suite checks every adapter declares exactly one kind.
+  - `docs/reference/sandbox-lifetimes.md` gains a "One command" column.
+
+- ff04748: Declare each sandbox provider's lifetime so the router can place minimum-lifetime requests ("needs 72h") only where they fit.
+
+  - Every adapter declares `lifetime`: `maxMs` when the vendor documents a hard maximum, `unbounded` when the vendor states a sandbox runs until deleted (or it is self-hosted), otherwise `unknown`. Unknown providers never satisfy `minLifetimeMs`.
+  - Core checks `timeout`, `minLifetimeMs` and `extendLifetime(ms)` against the declaration before calling the adapter (`InstanceLifetimeError`). New `minLifetimeMs` create option; `lifetime.routed` for the platform provider. Adds `lifetimeSeconds` / `lifetimeMinutes` helpers and offline conformance tests for the declaration.
+  - Adapters map `timeout` to the vendor's absolute lifetime field on every create path, and expose real `extendLifetime` and pause/resume where the vendor has them.
+  - `timeout` means the sandbox lifetime on every adapter. Adapters that used it as an idle timer or operation deadline now take those under their own config fields (Pethost `idleTimeout`, OpenComputer `idleTimeout`, Quilt `operationTimeoutMs`, Buddy `idleTimeout`, with `timeout` kept as a deprecated alias).
+  - `getInfo().timeout` reports the configured lifetime, or 0, instead of made-up constants.
+  - `docs/reference/sandbox-lifetimes.md` is generated by `pnpm lifetimes:table`.
+
+## 4.1.38
+
+### Patch Changes
+
+- 34e2008: Add sandbox pause and resume to the CLI. `compute instances pause [id]` and `compute instances resume [id]` pause a running instance (no compute billed, timeout stopped) and bring it back. `--pause files|memory` on `new`, `create`, `run` and `route` places only on providers that can pause, and `compute {instances,actions} settings set --pause files|memory|none` sets the org's routing rule, which `settings` shows. `get` and `list` show a paused instance, `list --status paused` filters to them, and `extend --for` counts running time, so paused time no longer shortens an extension. `SandboxSummary` gains the optional `pausedAt`, `pausedMs` and `pausedStorageUsd` fields.
+
+## 4.1.37
+
+### Patch Changes
+
+- Updated dependencies [4d95bcb]
+  - @computesdk/cmd@0.4.3
+  - daemond@0.1.12
+
+## 4.1.36
+
+### Patch Changes
+
+- 9ba7047: `runCommand` now throws when the provider API call itself fails (network error, rate limit, auth, sandbox not running), instead of returning a fake `exitCode: 127` result with the error in `stderr`. This matches the documented contract (docs/sdk/errors.md): a command that runs and exits nonzero is still returned in `exitCode`; an API failure throws. The thrown error keeps the SDK's original error on `cause`, so its status, code and retry hints survive. Command timeouts still return `124`, and Modal now reports its SDK timeout on a timed command as `124` too. The shared `streamCommandViaProcess` helper (used by E2B, Bead, Lumicage and others) also throws when the process can't be started, instead of returning `START_FAILURE_EXIT_CODE` (127, now deprecated), and Namespace throws when its command stream ends without an exit status.
+  - daemond@0.1.12
+
+## 4.1.35
+
+### Patch Changes
+
+- 6bbe60d: `LifetimeCapabilities` gains `unbounded: true` for a provider that never ends an instance on its own. A missing `maxMs` alone now means the limit is unknown, not unlimited. `maxMs` is the longest an instance can stay running, extensions included; an idle timer or an expiry that pauses the instance doesn't count. A provider that declares both `maxMs` and `unbounded` fails when it is defined. The `extendLifetime` docs now say that the deadline becomes `ms` from now, and that a vendor that can only add time adds what that takes.
+  - daemond@0.1.12
+
+## 4.1.34
+
+### Patch Changes
+
+- 30b0f74: Platform provider: `create({ egress })` no longer throws "supports size, or cpus/memoryMb/diskMb". It sends `egress: true` to the platform (never the injector URL or token), and the factory starts the router as on other providers. `getById` now skips probing the sandbox for the router's pointer file when the platform reports `egress: false`, which saves one file read per reconnect for sandboxes created without a router. Providers can opt in through the new optional `egressRequested` instance method.
+  - daemond@0.1.12
+
+## 4.1.33
+
+### Patch Changes
+
+- 4319ef7: Expand standard `RegionClass` values to global areas (`us`, `ca`, `eu`, `ap`, `sa`, `me`, `af` umbrellas and sub-areas), scope `regionIdsFor()` strictly to each umbrella's own sub-areas, add `catalog()` to `RegionManager` / `RegionResolver` for config-independent region discovery on `per-account` providers, and update provider adapters with verified global regions and `catalog()` declarations.
+  - daemond@0.1.12
+
+## 4.1.32
+
+### Patch Changes
+
+- 47a8b0a: `compute.snapshot.delete` only deletes a snapshot through the provider that created it when that provider is known, so a missing snapshot is no longer deleted by name on another provider.
+  - daemond@0.1.12
+
+## 4.1.31
+
+### Patch Changes
+
+- Updated dependencies [11dc99b]
+  - daemond@0.1.12
+
+## 4.1.30
+
+### Patch Changes
+
+- a0cef93: `compute.instances.create({ ports: [3000] })` through the ComputeSDK platform now exposes those ports at create. Modal, Vercel and Buddy only open ports when a sandbox is created, so `getUrl({ port })` for an undeclared port fails there; other providers ignore the option.
+  - daemond@0.1.11
+
+## 4.1.29
+
+### Patch Changes
+
+- 1458aba: Raise the hosted buffered command timeout to 790 seconds. Longer SDK requests automatically follow a tracked sandbox process, and timed CLI jobs have a sandbox-side deadline if the CLI disconnects. On images that can't run tracked processes (bare Alpine without Node.js), long SDK commands warn and run once with a 790-second timeout. A long SDK command whose job can no longer be followed is killed instead of left running.
+- Updated dependencies [1de7f3a]
+- Updated dependencies [d7ebe84]
+  - daemond@0.1.11
+
 ## 4.1.28
 
 ### Patch Changes

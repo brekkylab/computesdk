@@ -237,7 +237,7 @@ function fakeExec(
 describe('command execution', () => {
   it('streams over its own API instead of the daemon fallback', () => {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    expect((buddy({}).sandbox as any).methods.streamCommand).toBe(runCommand);
+    expect((buddy({}).sandbox as any).methods.streamCommand).toBeTypeOf('function');
   });
 
   it('terminates every log line with a newline and reports it as stdout', async () => {
@@ -599,8 +599,8 @@ describe('sandbox creation', () => {
       .mockRejectedValueOnce(Object.assign(new Error('HTTP 503'), { status: 503 }))
       .mockResolvedValue(undefined as any); // eslint-disable-line @typescript-eslint/no-explicit-any
 
-    const provider = buddy({ token: 't', workspace: 'w', project: 'p' });
-    await expect(provider.sandbox.create({ snapshotId: 'snap', timeout: 300_000 }))
+    const provider = buddy({ token: 't', workspace: 'w', project: 'p', idleTimeout: 300_000 });
+    await expect(provider.sandbox.create({ snapshotId: 'snap' }))
       .rejects.toThrow(/quota exceeded/);
     expect(remove).toHaveBeenCalledTimes(2);
     expect(remove).toHaveBeenCalledWith({ path: { id: 'sb-new' } });

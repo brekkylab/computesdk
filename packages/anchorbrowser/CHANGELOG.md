@@ -1,5 +1,91 @@
 # @computesdk/anchorbrowser
 
+## 0.2.47
+
+### Patch Changes
+
+- computesdk@4.1.37
+- @computesdk/provider@2.1.43
+
+## 0.2.46
+
+### Patch Changes
+
+- Updated dependencies [9ba7047]
+  - computesdk@4.1.36
+  - @computesdk/provider@2.1.42
+
+## 0.2.45
+
+### Patch Changes
+
+- Updated dependencies [6bbe60d]
+  - computesdk@4.1.35
+  - @computesdk/provider@2.1.41
+
+## 0.2.44
+
+### Patch Changes
+
+- Updated dependencies [30b0f74]
+  - computesdk@4.1.34
+  - @computesdk/provider@2.1.40
+
+## 0.2.43
+
+### Patch Changes
+
+- cd90289: Move the Anchor Browser adapter to `anchorbrowser` 1.0. Sessions, profiles and recordings behave as before. `extension.create` and `extension.delete` now upload and delete extensions through the SDK instead of throwing, and `extension.get` looks the extension up by id.
+
+  `extension.get` returns `null` only when Anchor answers not found, and rethrows every other error.
+
+  `anchorbrowser` 0.x retried failed requests (408, 409, 429, 5xx and connection errors) twice by default. `anchorbrowser` 1.0 does not retry, so these errors now reach the caller. Add your own retry around calls that need one.
+
+## 0.2.42
+
+### Patch Changes
+
+- Updated dependencies [4319ef7]
+  - computesdk@4.1.33
+  - @computesdk/provider@2.1.39
+
+## 0.2.41
+
+### Patch Changes
+
+- d6cf617: `stealth: true` now also turns on Anchor's CAPTCHA solver alongside extra stealth when a proxy is active (Anchor rejects the solver without one), and `proxies: true` now requests a US Anchor proxy (`country_code: 'us'`) instead of one with no country. A new `hardware: 'mac'` provider option runs sessions on Anchor's Mac hardware, where available for the account; it is sent on every session create, including one with no options. `stealth: false` and `proxies: false` send the same params as before.
+
+## 0.2.40
+
+### Patch Changes
+
+- Updated dependencies [47a8b0a]
+  - computesdk@4.1.32
+  - @computesdk/provider@2.1.38
+
+## 0.2.39
+
+### Patch Changes
+
+- computesdk@4.1.31
+- @computesdk/provider@2.1.37
+
+## 0.2.38
+
+### Patch Changes
+
+- Updated dependencies [a0cef93]
+  - computesdk@4.1.30
+  - @computesdk/provider@2.1.36
+
+## 0.2.37
+
+### Patch Changes
+
+- Updated dependencies [1458aba]
+  - computesdk@4.1.29
+  - @computesdk/provider@2.1.35
+
 ## 0.2.36
 
 ### Patch Changes

@@ -9,7 +9,7 @@
 import { defineProvider, escapeShellArg, isUnifiedVolumeMounts, resolveVolumeRef } from '@computesdk/provider';
 import type { CommandResult, CreateInstanceOptions, FileEntry, InstanceInfo, RunCommandOptions } from '@computesdk/provider';
 import { Client, VirtxError } from '@brekkylab/virtx';
-import type { Sandbox, SandboxCreateOptions } from '@brekkylab/virtx';
+import type { Sandbox, SandboxCreateOptions, VolumeMount } from '@brekkylab/virtx';
 
 const DEFAULT_IMAGE = 'node:22-trixie';
 const DEFAULT_TIMEOUT_MS = 300_000;
@@ -133,12 +133,16 @@ export const virtx = defineProvider<VirtxInstance, VirtxConfig>({
         if (Array.isArray(opts.ports) && opts.ports.length > 0) {
           args.ports = opts.ports;
         }
-        // Volumes mount as the sandbox is made: each by its name, at its path.
+        // Volumes mount as the sandbox is made: each by its name, at its path. Entries in virtx's own
+        // shape pass as they are: `{ path }`, with no volume, is a directory of the sandbox's own
+        // disk outside its overlay root, where Docker's storage or another overlay goes.
         if (isUnifiedVolumeMounts(opts.volumes)) {
           args.volumes = opts.volumes.map((m) => {
             const ref = resolveVolumeRef(m.volume);
             return { volume: ref.name ?? ref.id!, path: m.mountPath, readonly: m.readOnly };
           });
+        } else if (opts.volumes) {
+          args.volumes = opts.volumes as unknown as VolumeMount[];
         }
 
         const sandbox = await createSandbox(s, image, args);

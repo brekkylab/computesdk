@@ -20,9 +20,6 @@ layout:
     visible: true
   actions:
     visible: true
-tags:
-  - tag: benchmarked
-    primary: true
 ---
 
 # Upstash
@@ -88,12 +85,12 @@ await sandbox.destroy();
 | `sizeClass` | Box `size` | Listed shape (vCPU / RAM / disk) |
 | --- | --- | --- |
 | `md` | `small` | 2 / 4 GB / 10 GB |
-| `lg` | `medium` | 4 / 8 GB / 30 GB |
+| `lg` | `medium` | 4 / 8 GB / 20 GB |
 | `xl` | `large` | 8 / 16 GB / 30 GB |
 
 ```typescript
 const sandbox = await compute.instances.create({ sizeClass: 'lg' }); // Box size 'medium'
-console.log(sandbox.sizing?.resolved); // { vcpus: 4, memoryMiB: 8192, diskMiB: 30720 }
+console.log(sandbox.sizing?.resolved); // { vcpus: 4, memoryMiB: 8192, diskMiB: 20480 }
 ```
 
 `xs` and `sm` are `unsupported` (the smallest Box is 2 vCPU / 4 GB), and so are `2xl` and `3xl` (the largest Box is 8 vCPU / 16 GB). Disk is fixed by the tier and cannot be chosen. Do not combine `sizeClass` with the native `size` option; that is a `conflict`. Without `sizeClass`, Upstash boots its default `small` Box. See [Sandbox sizes](../reference/sizes.md).
@@ -104,6 +101,8 @@ Upstash supports two box variants:
 
 * **Default Box** — Full sandbox with filesystem, shell, snapshots, and preview URLs. Best for persistent or long-running work.
 * **Ephemeral Box** _(optional)_ — Lightweight, instant-ready box with code execution and filesystem only. No preview URLs. Best for short-lived, one-off tasks.
+
+A create `timeout` sets an ephemeral box's `ttl`, after which Upstash deletes it: rounded up to whole seconds, at most 3 days (the default when unset). A default box takes no lifetime, so the create `timeout` does not apply to it.
 
 For more details, see the [Upstash Box documentation](https://upstash.com/docs/box/overall/quickstart).
 
@@ -123,7 +122,7 @@ interface UpstashConfig {
   apiKey?: string;
   /** Default runtime environment (e.g. 'node', 'python') */
   runtime?: string;
-  /** Execution timeout in milliseconds (default: 600000) */
+  /** Upstash SDK request timeout in milliseconds (the SDK's default: 600000) */
   timeout?: number;
 }
 ```

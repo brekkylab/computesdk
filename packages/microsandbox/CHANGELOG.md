@@ -1,5 +1,90 @@
 # @computesdk/microsandbox
 
+## 0.1.49
+
+### Patch Changes
+
+- fb8ac5d: Use live disk snapshots on Microsandbox Cloud without stopping running persistent sandboxes.
+
+  - Capture running persistent (`ephemeral: false`) cloud sandboxes directly without stop/restart, falling back to stop/restart only if an older cloud server rejects a running source.
+  - Advertise `fork: true` in cloud snapshot capabilities.
+  - computesdk@4.1.37
+  - @computesdk/provider@2.1.43
+
+## 0.1.48
+
+### Patch Changes
+
+- Updated dependencies [9ba7047]
+  - computesdk@4.1.36
+  - @computesdk/provider@2.1.42
+
+## 0.1.47
+
+### Patch Changes
+
+- Updated dependencies [6bbe60d]
+  - computesdk@4.1.35
+  - @computesdk/provider@2.1.41
+
+## 0.1.46
+
+### Patch Changes
+
+- Updated dependencies [30b0f74]
+  - computesdk@4.1.34
+  - @computesdk/provider@2.1.40
+
+## 0.1.45
+
+### Patch Changes
+
+- dbaa0d3: Upgrade `@computesdk/microsandbox` to `microsandbox@^0.8.5`.
+
+  - Isolate provider instances so multiple API keys, cloud profiles, or mixed local/cloud providers work concurrently.
+  - Add `computeType` (`performance` | `shared`), `requestTimeoutMs`, `home`, and `configPath` config options with backend validation.
+  - Split local and cloud capabilities: local adds interactive processes, pause/resume, and live full-memory fork snapshots; cloud advertises disk-only snapshots.
+  - Fix cloud volume creation via storage quotas, add volume labels and list limits, and make snapshot, volume, and file deletes idempotent.
+
+## 0.1.44
+
+### Patch Changes
+
+- Updated dependencies [4319ef7]
+  - computesdk@4.1.33
+  - @computesdk/provider@2.1.39
+
+## 0.1.43
+
+### Patch Changes
+
+- Updated dependencies [47a8b0a]
+  - computesdk@4.1.32
+  - @computesdk/provider@2.1.38
+
+## 0.1.42
+
+### Patch Changes
+
+- computesdk@4.1.31
+- @computesdk/provider@2.1.37
+
+## 0.1.41
+
+### Patch Changes
+
+- Updated dependencies [a0cef93]
+  - computesdk@4.1.30
+  - @computesdk/provider@2.1.36
+
+## 0.1.40
+
+### Patch Changes
+
+- Updated dependencies [1458aba]
+  - computesdk@4.1.29
+  - @computesdk/provider@2.1.35
+
 ## 0.1.39
 
 ### Patch Changes

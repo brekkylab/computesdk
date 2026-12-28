@@ -599,15 +599,14 @@ describe("regional sandbox endpoint", () => {
       expect(result.stderr).toBe("boom");
     });
 
-    it("should return exitCode 127 with the error when the runner rejects", async () => {
+    it("should throw with the runner's error on cause when the runner rejects", async () => {
       const sandbox = await createRunnerSandbox();
-      runnerSpies.execStream.mockRejectedValueOnce(
-        new Error("runner request failed with 503 runtime_busy")
-      );
+      const rejection = new Error("runner request failed with 503 runtime_busy");
+      runnerSpies.execStream.mockRejectedValueOnce(rejection);
 
-      const result = await sandbox.runCommand("echo hi");
-      expect(result.exitCode).toBe(127);
-      expect(result.stderr).toMatch(/runtime_busy/);
+      const run = sandbox.runCommand("echo hi");
+      await expect(run).rejects.toThrow(/MIOSA runCommand failed: .*runtime_busy/);
+      await expect(run).rejects.toMatchObject({ cause: rejection });
     });
 
     it("should wait for a launching sandbox before streaming the exec", async () => {
@@ -634,14 +633,11 @@ describe("regional sandbox endpoint", () => {
       expect(result.exitCode).toBe(0);
     });
 
-    it("should fail the command when the sandbox is stopping instead of running it", async () => {
+    it("should throw when the sandbox is stopping instead of running it", async () => {
       const sandbox = await createRunnerSandbox();
       runnerSpies.get.mockResolvedValue({ state: "stopping" });
 
-      const result = await sandbox.runCommand("echo hi");
-
-      expect(result.exitCode).toBe(127);
-      expect(result.stderr).toMatch(/stopping/);
+      await expect(sandbox.runCommand("echo hi")).rejects.toThrow(/stopping/);
       expect(runnerSpies.execStream).not.toHaveBeenCalled();
     });
   });
@@ -798,6 +794,9 @@ describe("regional sandbox endpoint", () => {
 
       fetchMock
         .mockResolvedValueOnce(jsonResponse(record))
+        // getById reads the sandbox's egress state (download, then read); a fresh sandbox has none.
+        .mockResolvedValueOnce(jsonResponse({ error: { code: "NOT_FOUND", message: "no file" } }, 404))
+        .mockResolvedValueOnce(jsonResponse({ error: { code: "NOT_FOUND", message: "no file" } }, 404))
         .mockResolvedValueOnce(
           jsonResponse({
             data: { stdout: "ok\n", stderr: "", exit_code: 0 },
@@ -806,7 +805,7 @@ describe("regional sandbox endpoint", () => {
 
       const reattached = await provider.sandbox.getById(created.sandboxId);
       expect(reattached).not.toBeNull();
-      await reattached!.runCommand("echo ok");
+      await expect(reattached!.runCommand("echo ok")).resolves.toMatchObject({ stdout: "ok\n", exitCode: 0 });
 
       expect(runnerSpies.execStream).not.toHaveBeenCalled();
       const [execUrl] = fetchMock.mock.calls.at(-1) as [string];
@@ -1453,6 +1452,12 @@ describe("regional sandbox endpoint", () => {
         code: "NOT_FOUND",
       });
 
+    const misdirected = () =>
+      Object.assign(new Error("runner request failed with 421 misdirected"), {
+        status: 421,
+        code: "misdirected",
+      });
+
     it("should run a command on the account API for a reattached sandbox the regional endpoint does not own", async () => {
       const id = "b1000000-0000-0000-0000-000000000001";
       fetchMock.mockImplementation(async (url: string) =>
@@ -1551,9 +1556,9 @@ describe("regional sandbox endpoint", () => {
         await vi.advanceTimersByTimeAsync(60_000);
         const sandbox = await getById;
 
-        const first = sandbox!.runCommand("echo ok");
+        const first = sandbox!.runCommand("echo ok").then(() => null, (e: unknown) => e);
         await vi.advanceTimersByTimeAsync(60_000);
-        const firstResult = await first;
+        const firstError = await first;
         const runnerGetsAfterFirst = runnerSpies.get.mock.calls.length;
 
         const second = sandbox!.runCommand("echo ok");
@@ -1563,7 +1568,7 @@ describe("regional sandbox endpoint", () => {
         // The command fails fast while both endpoints 404 — and because the
         // route was not learned, the retry consults the runner again rather
         // than being pinned to the account API.
-        expect(firstResult.exitCode).toBe(127);
+        expect(firstError).toBeInstanceOf(Error);
         expect(runnerSpies.get.mock.calls.length).toBeGreaterThan(
           runnerGetsAfterFirst,
         );
@@ -1585,9 +1590,7 @@ describe("regional sandbox endpoint", () => {
       const provider = miosa({ apiKey: API_KEY });
 
       const sandbox = await provider.sandbox.getById(id);
-      const result = await sandbox!.runCommand("echo ok");
-
-      expect(result.exitCode).toBe(127);
+      await expect(sandbox!.runCommand("echo ok")).rejects.toThrow(/500 internal_error/);
       expect(
         fetchMock.mock.calls.filter(([url]) => String(url).endsWith("/exec")),
       ).toHaveLength(0);
@@ -1671,6 +1674,218 @@ describe("regional sandbox endpoint", () => {
       // "account" record.
       await provider.sandbox.destroy(id);
       expect(runnerSpies.destroySandbox).toHaveBeenCalledWith(id);
+    });
+
+    it("should fall back to the account API on 421 misdirected for a reattached sandbox and cache account ownership", async () => {
+      const id = "b1000000-0000-0000-0000-000000000008";
+      fetchMock.mockImplementation(async (url: string) =>
+        url.endsWith("/exec")
+          ? jsonResponse({
+              data: { stdout: "from-account-api\n", stderr: "", exit_code: 0 },
+            })
+          : jsonResponse(sandboxRecord({ id })),
+      );
+      runnerSpies.get.mockReset().mockRejectedValue(misdirected());
+      const provider = miosa({ apiKey: API_KEY });
+
+      const sandbox = await provider.sandbox.getById(id);
+      const first = await sandbox!.runCommand("echo ok");
+      const second = await sandbox!.runCommand("echo ok");
+
+      expect(first.stdout).toBe("from-account-api\n");
+      expect(second.stdout).toBe("from-account-api\n");
+      // Learned account ownership on the first 421, then went straight to account API.
+      expect(runnerSpies.execStream).not.toHaveBeenCalled();
+      expect(
+        fetchMock.mock.calls.filter(([url]) => String(url).endsWith("/exec")),
+      ).toHaveLength(2);
+    });
+
+    it("should fall back to the account API on 421 misdirected for filesystem operations on a reattached sandbox", async () => {
+      const id = "b1000000-0000-0000-0000-000000000009";
+      fetchMock.mockImplementation(async (url: string) => {
+        if (url.includes("/fs/download")) {
+          return new Response("hello from account\n", { status: 200 });
+        }
+        return jsonResponse(sandboxRecord({ id }));
+      });
+      runnerSpies.get.mockReset().mockRejectedValue(misdirected());
+      const provider = miosa({ apiKey: API_KEY });
+
+      const sandbox = await provider.sandbox.getById(id);
+      const content = await sandbox!.filesystem.readFile("/tmp/test.txt");
+
+      expect(content).toBe("hello from account\n");
+      // Learned account ownership on the first 421, then skipped the runner.
+      expect(runnerSpies.get).toHaveBeenCalledTimes(1);
+      expect(
+        fetchMock.mock.calls.filter(([url]) =>
+          String(url).includes("/fs/download?path=%2Ftmp%2Ftest.txt"),
+        ),
+      ).toHaveLength(1);
+    });
+
+    it("should not fall back to the account API on 421 misdirected for a sandbox recorded as regional", async () => {
+      const id = "b1000000-0000-0000-0000-00000000000a";
+      runnerSpies.createSandbox.mockResolvedValueOnce({
+        id,
+        runnerUrl: "https://3.run-us.miosa.ai",
+        data: sandboxRecord({ id }),
+      });
+      runnerSpies.execStream.mockRejectedValue(misdirected());
+      const provider = miosa({ apiKey: API_KEY });
+
+      const sandbox = await provider.sandbox.create();
+      await expect(sandbox.runCommand("echo ok")).rejects.toThrow(/421 misdirected/);
+      expect(
+        fetchMock.mock.calls.filter(([url]) => String(url).endsWith("/exec")),
+      ).toHaveLength(0);
+    });
+
+    it("should reattach a regional sandbox via client.get when the account API returns 404", async () => {
+      const id = "31000000-0000-0000-0000-00000000000b";
+      fetchMock.mockResolvedValue(
+        jsonResponse({ error: { code: "NOT_FOUND" } }, 404),
+      );
+      runnerSpies.get.mockResolvedValue({
+        instance_id: id,
+        state: "ready",
+        backend: "firecracker",
+      });
+      runnerSpies.execStream.mockReturnValue(
+        execStreamEvents({ stdout: "from-regional\n" }),
+      );
+      const provider = miosa({ apiKey: API_KEY });
+
+      const sandbox = await provider.sandbox.getById(id);
+      expect(sandbox).not.toBeNull();
+      expect(sandbox!.sandboxId).toBe(id);
+
+      const info = await sandbox!.getInfo();
+      expect(info.status).toBe("running");
+
+      const result = await sandbox!.runCommand("echo ok");
+      expect(result.stdout).toBe("from-regional\n");
+      expect(runnerSpies.execStream).toHaveBeenCalledTimes(1);
+      expect(
+        fetchMock.mock.calls.filter(([url]) => String(url).endsWith("/exec")),
+      ).toHaveLength(0);
+    });
+
+    it("should return null from getById when both the account API and regional runner report not owned", async () => {
+      const id = "31000000-0000-0000-0000-00000000000c";
+      fetchMock.mockResolvedValue(
+        jsonResponse({ error: { code: "NOT_FOUND" } }, 404),
+      );
+      runnerSpies.get.mockReset().mockRejectedValue(misdirected());
+      const provider = miosa({ apiKey: API_KEY });
+
+      const sandbox = await provider.sandbox.getById(id);
+
+      expect(sandbox).toBeNull();
+      expect(runnerSpies.get).toHaveBeenCalledWith(id);
+    });
+
+    it("should treat 421 misdirected on regional destroy as already gone", async () => {
+      const id = "31000000-0000-0000-0000-00000000000d";
+      fetchMock.mockResolvedValue(
+        jsonResponse({ error: { code: "NOT_FOUND" } }, 404),
+      );
+      runnerSpies.destroySandbox.mockRejectedValueOnce(misdirected());
+      const provider = miosa({ apiKey: API_KEY });
+
+      await expect(provider.sandbox.destroy(id)).resolves.toBeUndefined();
+      expect(runnerSpies.destroySandbox).toHaveBeenCalledWith(id);
+    });
+
+    it("should not treat 421 misdirected on destroy as gone for a sandbox recorded as regional", async () => {
+      const id = "31000000-0000-0000-0000-00000000000e";
+      runnerSpies.createSandbox.mockResolvedValueOnce({
+        id,
+        runnerUrl: "https://3.run-us.miosa.ai",
+        data: sandboxRecord({ id }),
+      });
+      runnerSpies.destroySandbox.mockRejectedValueOnce(misdirected());
+      const provider = miosa({ apiKey: API_KEY });
+
+      await provider.sandbox.create();
+
+      await expect(provider.sandbox.destroy(id)).rejects.toThrow(
+        "421 misdirected",
+      );
+    });
+
+    it("should rethrow transient runner errors from getById instead of reporting null", async () => {
+      const id = "31000000-0000-0000-0000-00000000000f";
+      fetchMock.mockResolvedValue(
+        jsonResponse({ error: { code: "NOT_FOUND" } }, 404),
+      );
+      runnerSpies.get.mockReset().mockRejectedValue(
+        Object.assign(new Error("runner request failed with 429 rate_limited"), {
+          status: 429,
+          code: "rate_limited",
+        }),
+      );
+      const provider = miosa({ apiKey: API_KEY });
+
+      await expect(provider.sandbox.getById(id)).rejects.toThrow(
+        "429 rate_limited",
+      );
+    });
+
+    it("should not route a custom baseUrl getById to the public regional runner via a cached regional entry", async () => {
+      const id = "31000000-0000-0000-0000-000000000010";
+      runnerSpies.createSandbox.mockResolvedValueOnce({
+        id,
+        runnerUrl: "https://3.run-us.miosa.ai",
+        data: sandboxRecord({ id }),
+      });
+      await miosa({ apiKey: API_KEY }).sandbox.create();
+
+      fetchMock.mockImplementation(async () => jsonResponse(sandboxRecord({ id })));
+      const privateProvider = miosa({
+        apiKey: "msk_private_key_123",
+        baseUrl: "https://private.miosa.internal",
+      });
+      const found = await privateProvider.sandbox.getById(id);
+
+      expect(found?.sandboxId).toBe(id);
+      const info = await found!.getInfo();
+      expect(info.status).toBe("running");
+      expect(runnerSpies.get).not.toHaveBeenCalled();
+      expect(fetchMock).toHaveBeenCalledWith(
+        `https://private.miosa.internal/sandboxes/${id}`,
+        expect.objectContaining({ method: "GET" }),
+      );
+    });
+
+    it("should not probe the regional runner in getInfo when an account-API sandbox is destroyed", async () => {
+      const id = "b1000000-0000-0000-0000-000000000011";
+      let destroyed = false;
+      fetchMock.mockImplementation(async (url: string) => {
+        if (url.endsWith("/exec")) {
+          return jsonResponse({
+            data: { stdout: "ok\n", stderr: "", exit_code: 0 },
+          });
+        }
+        if (url.includes("/fs/download")) {
+          return jsonResponse({ error: { code: "NOT_FOUND" } }, 404);
+        }
+        return destroyed
+          ? jsonResponse({ error: { code: "NOT_FOUND" } }, 404)
+          : jsonResponse(sandboxRecord({ id }));
+      });
+      runnerSpies.get.mockReset().mockRejectedValueOnce(misdirected());
+      const provider = miosa({ apiKey: API_KEY });
+
+      const sandbox = await provider.sandbox.getById(id);
+      await sandbox!.runCommand("echo ok");
+      destroyed = true;
+      runnerSpies.get.mockReset().mockRejectedValue(new Error("connect failed"));
+
+      const info = await sandbox!.getInfo();
+      expect(info.status).toBe("stopped");
+      expect(runnerSpies.get).not.toHaveBeenCalled();
     });
   });
 
